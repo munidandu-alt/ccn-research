@@ -1,0 +1,433 @@
+"""Small synchronous packet engine for the provisional CCN architecture.
+
+Cells own their state and receive only packets addressed to them. A tick reads
+one immutable input buffer and writes to the next buffer, so emitted packets
+cannot be consumed until the following tick.
+"""
+from dataclasses import dataclass, replace
+from enum import Enum, auto
+from collections import deque
+from typing import Iterable, Protocol
+
+
+class PacketPhase(Enum):
+    ACTIVITY = auto()
+    FEEDBACK = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class Packet:
+    """A typed, directed message. ``source=None`` denotes external input."""
+
+    source: str | None
+    target: str
+    kind: str
+    payload: tuple[int, ...] = ()
+    provenance: tuple[str, ...] = ()
+    phase: PacketPhase = PacketPhase.ACTIVITY
+
+    def __post_init__(self):
+        if self.source is not None and (not isinstance(self.source, str) or not self.source):
+            raise ValueError("Packet source must be a non-empty string or None")
+        if not isinstance(self.target, str) or not self.target or not isinstance(self.kind, str) or not self.kind:
+            raise ValueError("Packet target and kind must be non-empty strings")
+        if not isinstance(self.payload, tuple):
+            raise ValueError("Packet payload must be an immutable tuple")
+        if not isinstance(self.provenance, tuple):
+            raise ValueError("Packet provenance must be an immutable tuple")
+        if any(not isinstance(value, int) or isinstance(value, bool) for value in self.payload):
+            raise ValueError("Packet payload values must be integers")
+        if any(not isinstance(cell_id, str) or not cell_id for cell_id in self.provenance):
+            raise ValueError("Packet provenance entries must be non-empty cell IDs")
+        if not isinstance(self.phase, PacketPhase):
+            raise ValueError("Packet phase must be PacketPhase")
+
+
+@dataclass(frozen=True, slots=True)
+class CellResult:
+    """Cell output, next phase-local state, and declared operation cost.
+
+    At least one operation must be charged for each input packet; implementations
+    should include any additional work in the reported cost.
+    """
+
+    packets: tuple[Packet, ...] = ()
+    operations: int = 1
+    state: object = None
+
+
+class Cell(Protocol):
+    """Local cell contract.
+
+    Cells are stateless processors. The engine owns two immutable per-cell
+    snapshots. ``step`` receives/returns only transient episode state; ``learn``
+    receives/returns only persistent state and only processes post-episode
+    feedback. Implementations must respect the supplied operation budget.
+    """
+
+    cell_id: str
+    initial_persistent_state: object
+    initial_transient_state: object
+
+    def step(
+        self, packets: tuple[Packet, ...], transient_state: object, operation_budget: int
+    ) -> CellResult: ...
+
+    def learn(
+        self, packets: tuple[Packet, ...], persistent_state: object, operation_budget: int
+    ) -> CellResult: ...
+
+
+class TickStatus(Enum):
+    COMPLETE = auto()
+    BUDGET_EXHAUSTED = auto()
+
+
+class RunStatus(Enum):
+    QUIESCENT = auto()
+    MAX_TICKS = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class TickResult:
+    tick: int
+    status: TickStatus
+    operations: int
+    messages_processed: int
+    messages_emitted: int
+    pending_messages: int
+    quiescent: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    status: RunStatus
+    ticks: int
+    pending_messages: int
+
+
+@dataclass(frozen=True, slots=True)
+class CausalRecord:
+    tick: int
+    phase: PacketPhase
+    cell_id: str
+    received: tuple[Packet, ...]
+    emitted: tuple[Packet, ...]
+
+
+class MailboxFullError(RuntimeError):
+    """A target mailbox reached its configured per-cell capacity."""
+
+
+def _is_immutable_state(value: object) -> bool:
+    if value is None or isinstance(value, (bool, int, float, str, bytes, Enum)):
+        return True
+    if isinstance(value, tuple):
+        return all(_is_immutable_state(item) for item in value)
+    if isinstance(value, frozenset):
+        return all(_is_immutable_state(item) for item in value)
+    return False
+
+
+class Engine:
+    """Deterministic double-buffered scheduler with a per-tick operation cap.
+
+    Routes are ``(source, target, kind)`` triples. Use ``None`` as the source
+    for an external input route. Cell-to-cell routes require an exact kind
+    match. The engine exposes no shared semantic store.
+    """
+
+    def __init__(
+        self,
+        cells: Iterable[Cell],
+        routes: Iterable[tuple[str | None, str, str]],
+        operation_budget: int = 10_000,
+        mailbox_capacity: int = 256,
+        max_ticks: int = 256,
+        provenance_capacity: int = 10_000,
+    ):
+        cell_list = tuple(cells)
+        for cell in cell_list:
+            if not all(callable(getattr(cell, method, None)) for method in ("step", "learn")):
+                raise TypeError("Cells must implement separate step and learn handlers")
+            if not hasattr(cell, "initial_persistent_state") or not hasattr(cell, "initial_transient_state"):
+                raise TypeError("Cells must declare separate initial persistent and transient states")
+            if not _is_immutable_state(cell.initial_persistent_state) or not _is_immutable_state(cell.initial_transient_state):
+                raise TypeError("Cell state snapshots must use immutable values")
+        self._cells = {cell.cell_id: cell for cell in cell_list}
+        if len(self._cells) != len(cell_list):
+            raise ValueError("Cell IDs must be unique")
+        if any(not isinstance(cell_id, str) or not cell_id for cell_id in self._cells):
+            raise ValueError("Cell IDs must be non-empty strings")
+        self._persistent_states = {cell_id: cell.initial_persistent_state for cell_id, cell in self._cells.items()}
+        self._transient_states = {cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()}
+        if not isinstance(operation_budget, int) or isinstance(operation_budget, bool) or operation_budget < 1:
+            raise ValueError("Operation budget must be a positive integer")
+        if not isinstance(mailbox_capacity, int) or isinstance(mailbox_capacity, bool) or mailbox_capacity < 1:
+            raise ValueError("Mailbox capacity must be a positive integer")
+        if not isinstance(max_ticks, int) or isinstance(max_ticks, bool) or max_ticks < 1:
+            raise ValueError("Maximum ticks must be a positive integer")
+        if not isinstance(provenance_capacity, int) or isinstance(provenance_capacity, bool) or provenance_capacity < 1:
+            raise ValueError("Provenance capacity must be a positive integer")
+        self.operation_budget = operation_budget
+        self.mailbox_capacity = mailbox_capacity
+        self.max_ticks = max_ticks
+        self.provenance_capacity = provenance_capacity
+        self._routes = frozenset(routes)
+        for source, target, kind in self._routes:
+            if source is not None and (not isinstance(source, str) or not source):
+                raise ValueError("Route source must be a non-empty cell ID or None")
+            if source is not None and source not in self._cells:
+                raise ValueError(f"Unknown route source: {source}")
+            if not isinstance(target, str) or not target:
+                raise ValueError("Route target must be a non-empty cell ID")
+            if target not in self._cells:
+                raise ValueError(f"Unknown route target: {target}")
+            if not isinstance(kind, str) or not kind:
+                raise ValueError("Route kind must be a non-empty string")
+        self._ready: list[Packet] = []
+        self.tick_number = 0
+        self._last_cell_id: str | None = None
+        self._episode_ticks = 0
+        self._feedback_ticks = 0
+        self._episode_active = True
+        self._causal_log: deque[CausalRecord] = deque(maxlen=provenance_capacity)
+        self._dropped_causal_records = 0
+
+    @property
+    def pending_messages(self) -> int:
+        return len(self._ready)
+
+    @property
+    def is_quiescent(self) -> bool:
+        return not self._ready
+
+    @property
+    def episode_active(self) -> bool:
+        return self._episode_active
+
+    @property
+    def causal_log(self) -> tuple[CausalRecord, ...]:
+        return tuple(self._causal_log)
+
+    @property
+    def dropped_causal_records(self) -> int:
+        return self._dropped_causal_records
+
+    def persistent_state(self, cell_id: str) -> object:
+        return self._persistent_states[cell_id]
+
+    def transient_state(self, cell_id: str) -> object:
+        return self._transient_states[cell_id]
+
+    def submit(self, packet: Packet) -> None:
+        """Queue an explicitly sourced packet for the next tick."""
+        if not self._episode_active:
+            raise RuntimeError("Activity packets can only be submitted during an episode")
+        if not isinstance(packet, Packet):
+            raise TypeError("submit expects a Packet")
+        if packet.phase is not PacketPhase.ACTIVITY:
+            raise ValueError("Feedback packets are delivered only by end_episode")
+        self._check_route(packet)
+        self._enqueue(packet)
+
+    def inject(
+        self,
+        target: str,
+        kind: str,
+        payload: tuple[int, ...] = (),
+        provenance: tuple[str, ...] = (),
+    ) -> None:
+        """Queue an external input on a declared ``(None, target, kind)`` route."""
+        self.submit(Packet(None, target, kind, payload, provenance))
+
+    def _check_route(self, packet: Packet) -> None:
+        if (packet.source, packet.target, packet.kind) not in self._routes:
+            raise ValueError(
+                f"Undeclared packet route: {packet.source!r} -> "
+                f"{packet.target!r} ({packet.kind})"
+            )
+
+    def _enqueue(self, packet: Packet) -> None:
+        self._enqueue_many((packet,))
+
+    def _enqueue_many(self, packets: Iterable[Packet]) -> None:
+        batch = tuple(packets)
+        counts: dict[str, int] = {}
+        for queued in self._ready:
+            counts[queued.target] = counts.get(queued.target, 0) + 1
+        for packet in batch:
+            counts[packet.target] = counts.get(packet.target, 0) + 1
+            if counts[packet.target] > self.mailbox_capacity:
+                raise MailboxFullError(f"Mailbox for {packet.target!r} is full")
+        self._ready.extend(batch)
+
+    def begin_episode(self) -> None:
+        """Start an episode after all activity and feedback queues are empty."""
+        if self._episode_active:
+            raise RuntimeError("An episode is already active")
+        if not self.is_quiescent:
+            raise RuntimeError("Cannot begin an episode while messages are pending")
+        self._episode_active = True
+        self._episode_ticks = 0
+        self._transient_states = {
+            cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()
+        }
+
+    def end_episode(self, feedback: Iterable[Packet] = ()) -> None:
+        """End activity, clear transient state, then queue typed learning signals."""
+        if not self._episode_active:
+            raise RuntimeError("No episode is active")
+        if not self.is_quiescent:
+            raise RuntimeError("Run episode activity to quiescence before ending it")
+        prepared = []
+        for packet in feedback:
+            if not isinstance(packet, Packet) or packet.source is not None:
+                raise ValueError("Feedback must be external Packet values with source=None")
+            if packet.phase is not PacketPhase.ACTIVITY:
+                raise ValueError("Pass activity packets; the engine marks them as feedback")
+            marked = replace(packet, phase=PacketPhase.FEEDBACK)
+            self._check_route(marked)
+            prepared.append(marked)
+        self._enqueue_many(prepared)
+        self._transient_states = {
+            cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()
+        }
+        self._episode_active = False
+        self._feedback_ticks = 0
+
+    def run_until_quiescent(self, max_ticks: int | None = None) -> RunResult:
+        """Run to quiescence or the configured/per-call tick cap."""
+        if max_ticks is not None and (
+            not isinstance(max_ticks, int) or isinstance(max_ticks, bool) or max_ticks < 0
+        ):
+            raise ValueError("max_ticks must be a non-negative integer")
+        if self.is_quiescent:
+            return RunResult(RunStatus.QUIESCENT, 0, 0)
+        phase_ticks = self._episode_ticks if self._episode_active else self._feedback_ticks
+        remaining = max(0, self.max_ticks - phase_ticks)
+        limit = remaining if max_ticks is None else min(remaining, max_ticks)
+        ran = 0
+        for _ in range(limit):
+            self.tick()
+            ran += 1
+            if self.is_quiescent:
+                return RunResult(RunStatus.QUIESCENT, ran, 0)
+        return RunResult(RunStatus.MAX_TICKS, ran, self.pending_messages)
+
+    def tick(self) -> TickResult:
+        """Run one synchronous tick; outputs are available on the next call."""
+        if self._episode_active:
+            if self._episode_ticks >= self.max_ticks:
+                raise RuntimeError("Maximum episode tick count reached")
+        else:
+            if self._feedback_ticks >= self.max_ticks:
+                raise RuntimeError("Maximum feedback tick count reached")
+        tick_id = self.tick_number + 1
+        current_ready = self._ready
+        inboxes: dict[str, list[Packet]] = {}
+        for packet in current_ready:
+            inboxes.setdefault(packet.target, []).append(packet)
+        self._ready = []
+
+        operations = processed = emitted = 0
+        exhausted = False
+        last_cell_id = self._last_cell_id
+        transient_updates = {}
+        persistent_updates = {}
+        records = []
+        scheduled = sorted(inboxes)
+        if last_cell_id is not None:
+            split = next((i for i, cell_id in enumerate(scheduled) if cell_id > last_cell_id), 0)
+            scheduled = scheduled[split:] + scheduled[:split]
+        try:
+            for cell_id in scheduled:
+                incoming = tuple(inboxes[cell_id])
+                remaining = self.operation_budget - operations
+                if remaining < 1:
+                    self._enqueue_many(incoming)
+                    exhausted = True
+                    continue
+                if len(incoming) > remaining:
+                    batch = incoming[:remaining]
+                    self._enqueue_many(incoming[remaining:])
+                    incoming = batch
+                    exhausted = True
+
+                phase = incoming[0].phase
+                if any(packet.phase is not phase for packet in incoming):
+                    raise RuntimeError("Activity and feedback packets cannot share a mailbox tick")
+                if phase is PacketPhase.FEEDBACK and self._episode_active:
+                    raise RuntimeError("Feedback cannot be delivered during an active episode")
+                if phase is PacketPhase.ACTIVITY and not self._episode_active:
+                    raise RuntimeError("Activity cannot be delivered after an episode")
+                if phase is PacketPhase.ACTIVITY:
+                    result = self._cells[cell_id].step(
+                        incoming, self._transient_states[cell_id], remaining
+                    )
+                else:
+                    result = self._cells[cell_id].learn(
+                        incoming, self._persistent_states[cell_id], remaining
+                    )
+                if not isinstance(result, CellResult):
+                    raise TypeError(f"Cell {cell_id!r} must return CellResult")
+                if (
+                    not isinstance(result.operations, int)
+                    or isinstance(result.operations, bool)
+                    or result.operations < 1
+                    or result.operations > remaining
+                ):
+                    raise ValueError(f"Cell {cell_id!r} reported an invalid operation cost")
+                if result.operations < len(incoming):
+                    raise ValueError(f"Cell {cell_id!r} undercounted the cost of its input packets")
+                if not _is_immutable_state(result.state):
+                    raise TypeError(f"Cell {cell_id!r} returned mutable state")
+                if not isinstance(result.packets, tuple) or any(not isinstance(p, Packet) for p in result.packets):
+                    raise TypeError(f"Cell {cell_id!r} must return a tuple of Packets")
+                if len(result.packets) > result.operations:
+                    raise ValueError(f"Cell {cell_id!r} emitted more packets than its operation cost")
+                for output in result.packets:
+                    if phase is PacketPhase.FEEDBACK:
+                        raise ValueError("Learning feedback handlers cannot emit packets")
+                    if output.phase is not PacketPhase.ACTIVITY:
+                        raise ValueError("Cells cannot create post-episode feedback packets")
+                    if output.source != cell_id:
+                        raise ValueError(f"Cell {cell_id!r} emitted a packet with a different source")
+                    self._check_route(output)
+
+                self._enqueue_many(result.packets)
+                operations += result.operations
+                processed += len(incoming)
+                emitted += len(result.packets)
+                if phase is PacketPhase.ACTIVITY:
+                    transient_updates[cell_id] = result.state
+                else:
+                    persistent_updates[cell_id] = result.state
+                last_cell_id = cell_id
+                records.append(CausalRecord(tick_id, phase, cell_id, incoming, result.packets))
+        except Exception:
+            self._ready = current_ready
+            raise
+
+        self.tick_number = tick_id
+        if self._episode_active:
+            self._episode_ticks += 1
+        else:
+            self._feedback_ticks += 1
+        self._last_cell_id = last_cell_id
+        self._transient_states.update(transient_updates)
+        self._persistent_states.update(persistent_updates)
+        for record in records:
+            if len(self._causal_log) == self.provenance_capacity:
+                self._dropped_causal_records += 1
+            self._causal_log.append(record)
+
+        return TickResult(
+            tick=self.tick_number,
+            status=TickStatus.BUDGET_EXHAUSTED if exhausted else TickStatus.COMPLETE,
+            operations=operations,
+            messages_processed=processed,
+            messages_emitted=emitted,
+            pending_messages=len(self._ready),
+            quiescent=self.is_quiescent,
+        )
