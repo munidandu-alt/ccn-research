@@ -6,6 +6,7 @@ missing table entries or apply an algebraic prior.
 """
 from dataclasses import dataclass, field
 from collections import Counter
+from hashlib import sha256
 from time import perf_counter
 
 from ccn.engine import CellResult, Engine, Packet, RunStatus
@@ -75,7 +76,9 @@ class M4Store(St):
                 except (TypeError, ValueError, IndexError):
                     errors.append(packet)
             elif packet.kind == SignalKind.FACT_QUERY.value:
-                if len(packet.payload) == 1:
+                if not packet.payload:
+                    queries.append((None, 3, None, packet))
+                elif len(packet.payload) == 1:
                     queries.append((packet.payload[0], 0, None, packet))
                 elif len(packet.payload) == 3 and packet.payload[1] == 1:
                     queries.append((packet.payload[0], 1, packet.payload[2], packet))
@@ -107,6 +110,23 @@ class M4Store(St):
         else:
             support = persistent + transient
             for key, query_mode, next_operand, query_packet in queries:
+                if query_mode == 3:
+                    keys = sorted({fact_key for fact_key, _ in support})
+                    for fact_key in keys:
+                        candidates = sorted((value, count) for (stored_key, value), count
+                                            in support.items() if stored_key == fact_key)
+                        best = max(count for _, count in candidates)
+                        winners = [value for value, count in candidates if count == best]
+                        if len(winners) == 1:
+                            outputs.append(Packet(self.cell_id, self.chain_target,
+                                                  SignalKind.FACT.value,
+                                                  (fact_key, winners[0])))
+                        else:
+                            outputs.append(Packet(self.cell_id, self.chain_target,
+                                                  SignalKind.AMBIGUOUS.value,
+                                                  (fact_key,)))
+                        causes.append((query_packet,))
+                    continue
                 candidates = sorted((value, count) for (fact_key, value), count in support.items()
                                     if fact_key == key)
                 if not candidates:
@@ -196,13 +216,18 @@ class CCNMicroBenchmark:
     """Run observation-backed pair lookups through the M2.1 engine."""
 
     def __init__(self, *, operation_budget=20_000, mailbox_capacity=256,
-                 max_ticks=64, store_capacity=256, remove_cp=False, ablate=()):
+                 max_ticks=64, store_capacity=256, remove_cp=False, ablate=(),
+                 retain_causal_log=True):
         if operation_budget < 1 or mailbox_capacity < 1 or max_ticks < 1:
             raise ValueError("Engine limits must be positive")
         self.operation_budget = operation_budget
         self.mailbox_capacity = mailbox_capacity
         self.max_ticks = max_ticks
         self.store_capacity = store_capacity
+        self.retain_causal_log = retain_causal_log
+        self.trace_digest = sha256(b"").hexdigest()
+        self.latest_trace_digest = None
+        self._query_log_start = 0
         self.ablations = frozenset(ablate) | ({"Cp"} if remove_cp else set())
         invalid = self.ablations - {"Cp", "Mx", "Gt", "In"}
         if invalid:
@@ -275,7 +300,7 @@ class CCNMicroBenchmark:
             for lane in range(4):
                 add(In(f"in{lane}", f"ev{lane}"))
         for lane in range(4):
-            add(Ev(f"ev{lane}", "m4-result"))
+            add(Ev(f"ev{lane}", "m4-result", accept_direct_facts=True))
         gate_kinds = (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
                       SignalKind.COMPOSITION.value, SignalKind.ERROR.value,
                       SignalKind.NOT_FOUND.value, SignalKind.INCOMPLETE.value,
@@ -301,6 +326,7 @@ class CCNMicroBenchmark:
         if self._use("Cp"):
             for i in range(6):
                 routes.add((None, f"cp{i}", SignalKind.COMPOSE_REQUEST.value))
+            routes.add((None, "cp0", SignalKind.CHAIN_REQUEST.value))
         for lane in range(4):
             routes.add((None, f"ev{lane}", SignalKind.EVALUATE.value))
         for i in range(2):
@@ -329,6 +355,7 @@ class CCNMicroBenchmark:
             chain_target = "cp0" if self._use("Cp") else self._integrator_target(0)
             routes.add((f"st{i}", chain_target, SignalKind.FACT.value))
             routes.add((f"st{i}", chain_target, SignalKind.CHAIN_REQUEST.value))
+            routes.add((f"st{i}", chain_target, SignalKind.AMBIGUOUS.value))
         # Store builds Mx candidates solely from its retrieved observations.
         for i in range(8):
             lane = self._lane_for_store(i)
@@ -379,9 +406,11 @@ class CCNMicroBenchmark:
             result = self.engine.run_until_quiescent()
         return result, operations, messages, ticks
 
-    def fit(self, observations):
+    def _train_episode(self, observations):
         started = perf_counter()
         presented = tuple((a, b, c) for a, b, c in observations)
+        if not self.engine.episode_active:
+            self.engine.begin_episode()
         for a, b, c in presented:
             key = a * 8 + b
             shard = key % 8
@@ -397,12 +426,31 @@ class CCNMicroBenchmark:
         if feedback_run.status not in (RunStatus.QUIESCENT,):
             raise RuntimeError(f"M4 training feedback did not quiesce: {feedback_run}")
         self.engine.begin_episode()
-        self.train_ms = (perf_counter() - started) * 1000
-        self.train_operations = train_ops + feedback_ops
-        self.train_packets = train_packets + feedback_packets
-        self.train_ticks = train_ticks + feedback_ticks
+        return {
+            "train_ms": (perf_counter() - started) * 1000,
+            "train_operations": train_ops + feedback_ops,
+            "train_packets": train_packets + feedback_packets,
+            "train_ticks": train_ticks + feedback_ticks,
+        }
+
+    def fit(self, observations):
+        metrics = self._train_episode(observations)
+        self.train_ms = metrics["train_ms"]
+        self.train_operations = metrics["train_operations"]
+        self.train_packets = metrics["train_packets"]
+        self.train_ticks = metrics["train_ticks"]
         self.total_operations = 0
         self.ticks = self.messages = self.drops = 0
+        return self
+
+    def partial_fit(self, observations):
+        """Learn another observation episode without discarding St memory."""
+        metrics = self._train_episode(observations)
+        self.train_ms += metrics["train_ms"]
+        self.train_operations += metrics["train_operations"]
+        self.train_packets += metrics["train_packets"]
+        self.train_ticks += metrics["train_ticks"]
+        return self
 
     def predict_pair(self, a, b):
         started = perf_counter()
@@ -412,6 +460,9 @@ class CCNMicroBenchmark:
         engine = self.engine
         if not engine.episode_active:
             engine.begin_episode()
+        if not self.retain_causal_log:
+            engine.clear_causal_log()
+        self._query_log_start = len(engine.causal_log)
         drops_before = engine.dropped_messages
         engine.inject(f"st{store}", SignalKind.FACT_QUERY.value, (key,))
         if lane < 2:
@@ -438,6 +489,7 @@ class CCNMicroBenchmark:
             }.get(kind, S.UNKNOWN)
             value = payload[1] if status is S.ANSWER and len(payload) == 2 else None
         episode_incomplete = engine.episode_incomplete
+        self._record_trace_digest()
         query_operations = activity_ops + eval_ops
         query_ticks = activity_ticks + eval_ticks
         query_messages = activity_packets + eval_packets
@@ -458,21 +510,28 @@ class CCNMicroBenchmark:
             return PairPrediction(None, 0.0, S.INCOMPLETE)
         return PairPrediction(value, 1.0 if value is not None else 0.0, status)
 
-    def predict_chain(self, first_left, first_right, next_operand):
-        """Evaluate two observed operation facts as one multi-hop query."""
+    def predict_chain(self, *predicates, key_stride=8):
+        """Compose a 2–8 predicate query from separately retrieved facts."""
+        if not 2 <= len(predicates) <= 8:
+            raise ValueError("A chain query must contain 2–8 predicates")
+        if key_stride < 1 or any(not isinstance(value, int) or isinstance(value, bool)
+                                 or value < 0 for value in predicates):
+            raise ValueError("Invalid chain query encoding")
         started = perf_counter()
-        first_key = first_left * 8 + first_right
-        first_store = first_key % 8
         engine = self.engine
         if not engine.episode_active:
             engine.begin_episode()
+        if not self.retain_causal_log:
+            engine.clear_causal_log()
+        self._query_log_start = len(engine.causal_log)
         drops_before = engine.dropped_messages
-        engine.inject(f"st{first_store}", SignalKind.FACT_QUERY.value,
-                      (first_key, 1, next_operand))
-        engine.inject("en0", SignalKind.RAW_ENTITY.value, (first_left,))
-        engine.inject("en1", SignalKind.RAW_ENTITY.value, (first_right,))
+        for store_id in range(8):
+            engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value, ())
+        if self._use("Cp"):
+            engine.inject("cp0", SignalKind.CHAIN_REQUEST.value,
+                          (key_stride, *predicates))
         activity, activity_ops, activity_packets, activity_ticks = self._drive()
-        engine.inject("ev0", SignalKind.EVALUATE.value, (1, first_key, next_operand))
+        engine.inject("ev0", SignalKind.EVALUATE.value, (1, 0, 0))
         evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
         sink = engine.transient_state("m4-result")
         outcome = next((record for record in reversed(sink) if record[2] == "ev0"), None)
@@ -490,6 +549,7 @@ class CCNMicroBenchmark:
             }.get(kind, S.UNKNOWN)
             value = payload[1] if status is S.ANSWER and len(payload) == 2 else None
         episode_incomplete = engine.episode_incomplete
+        self._record_trace_digest()
         query_operations = activity_ops + eval_ops
         self.operations = query_operations
         self.total_operations += query_operations
@@ -505,6 +565,13 @@ class CCNMicroBenchmark:
         if activity.incomplete or evaluation.incomplete or episode_incomplete:
             return PairPrediction(None, 0.0, S.INCOMPLETE)
         return PairPrediction(value, 1.0 if value is not None else 0.0, status)
+
+    def _record_trace_digest(self):
+        trace = repr(tuple(self.engine.causal_log[self._query_log_start:])).encode("utf-8")
+        self.latest_trace_digest = sha256(trace).hexdigest()
+        self.trace_digest = sha256(
+            (self.trace_digest + self.latest_trace_digest).encode("ascii")
+        ).hexdigest()
 
     def memory_bytes(self):
         count = sum(len(self.engine.persistent_state(f"st{i}")) for i in range(8))

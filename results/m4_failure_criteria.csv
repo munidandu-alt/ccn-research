@@ -1,0 +1,11 @@
+criterion,result,detail
+CCN chain accuracy >= Frequency at each seed and length,PASS,paired checks=70; min accuracy difference=0.000000
+CCN noise accuracy >= Frequency at each seed and level,PASS,paired checks=40
+CCN continual retention is 100%,PASS,world/seed checks=60; minimum retention=1.000000
+Ablation Cp: expected chain role,PASS,paired checks=70; Cp removal abstention=70/70
+Ablation Mx: expected chain role,PASS,paired checks=70; exact score matches=70/70
+Ablation Gt: expected chain role,PASS,paired checks=70; exact score matches=70/70
+Ablation In: expected chain role,PASS,paired checks=70; exact score matches=70/70
+CCN seen-pair accuracy >= Frequency,PASS,paired settings=660
+CCN does not answer unsupported unseen pairs,PASS,held-out settings=540; answered coverage=0
+Primitive modules have no experiments references,PASS,references=[]

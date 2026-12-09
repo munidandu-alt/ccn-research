@@ -292,6 +292,20 @@ def test_causal_log_has_a_bounded_retention_window_and_drop_count():
     assert engine.dropped_causal_records == 1
 
 
+def test_causal_log_can_be_cleared_without_resetting_engine_state():
+    engine = Engine([Forward("a", "a")],
+                    [(None, "a", "x"), ("a", "a", "x")])
+    engine.inject("a", "x", (1,))
+    engine.tick()
+    assert len(engine.causal_log) == 1
+    engine.clear_causal_log()
+    assert engine.causal_log == ()
+    assert engine.pending_messages == 1
+    engine.tick()
+    assert len(engine.causal_log) == 1
+    assert engine.causal_log[0].tick == 2
+
+
 def test_step_reads_memory_learn_uses_eligibility_and_next_episode_resets_transient():
     class StatefulCell:
         cell_id = "memory"

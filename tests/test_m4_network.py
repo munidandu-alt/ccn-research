@@ -95,6 +95,16 @@ def test_m4_chain_composes_two_retrieved_facts_inside_cp_and_cp_ablation_breaks_
     assert without_cp.predict_chain(1, 2, 4).status is S.UNKNOWN
 
 
+def test_m4_partial_fit_retains_episode_one_facts_and_adds_episode_two_facts():
+    model = CCNMicroBenchmark()
+    model.fit(((1, 2, 3),))
+    model.partial_fit(((3, 4, 5),))
+
+    assert model.predict_pair(1, 2).predicate == 3
+    assert model.predict_pair(3, 4).predicate == 5
+    assert model.predict_chain(1, 2, 4).predicate == 5
+
+
 def test_m4_store_emits_store_full_when_capacity_is_reached():
     model = CCNMicroBenchmark(store_capacity=1)
     model.fit(((0, 0, 1), (1, 0, 2), (2, 0, 3)))

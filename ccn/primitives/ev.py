@@ -10,12 +10,15 @@ from .signals import (
 CP_CELL_TYPE = "ccn.primitives.cp.Cp"
 GT_CELL_TYPE = "ccn.primitives.gt.Gt"
 IN_CELL_TYPE = "ccn.primitives.integrate.In"
-M4_STORE_CELL_TYPE = "experiments.m4_network.M4Store"
-
 
 @dataclass(frozen=True, slots=True)
 class Ev:
-    """Return a unique supplied composition, or abstain for missing/ambiguous data."""
+    """Return a unique Cp proof, or optionally a stamped direct fact.
+
+    ``accept_direct_facts`` is an explicit mode for tasks whose contract is
+    exact key/value retrieval. The default remains proof-only: a plain FACT
+    cannot answer unless this option is enabled.
+    """
 
     output_kinds = frozenset({
         SignalKind.ANSWER.value, SignalKind.UNKNOWN.value, SignalKind.AMBIGUOUS.value,
@@ -24,6 +27,7 @@ class Ev:
 
     cell_id: str
     output_target: str | None = None
+    accept_direct_facts: bool = False
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -32,6 +36,8 @@ class Ev:
             raise ValueError("cell_id must be a non-empty string")
         if self.output_target is not None and (not isinstance(self.output_target, str) or not self.output_target):
             raise ValueError("output_target must be a non-empty string or None")
+        if not isinstance(self.accept_direct_facts, bool):
+            raise ValueError("accept_direct_facts must be a bool")
 
     @property
     def target(self) -> str:
@@ -136,8 +142,9 @@ class Ev:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value))
             else:
                 candidates, untrusted = self._candidates(ordered_records)
-                if query_mode == 0 and query_key is not None:
-                    candidates.update(self._direct_store_candidates(ordered_records, query_key))
+                if (self.accept_direct_facts and query_mode == 0
+                        and query_key is not None):
+                    candidates.update(self._direct_fact_candidates(ordered_records, query_key))
                 if untrusted:
                     outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
                 elif not candidates:
@@ -159,14 +166,13 @@ class Ev:
         return CellResult(tuple(outputs), operations, new_state)
 
     @staticmethod
-    def _direct_store_candidates(records, query_key):
-        """Accept an exact fact only when engine-stamped by the M4 Store."""
+    def _direct_fact_candidates(records, query_key):
+        """Accept exact-key FACTs only with valid engine stamps."""
         candidates = set()
         for record in records:
             kind_code, values, source, source_type, source_tick, emission_index, lineage, lineage_types = record
             if (kind_code != _EVIDENCE_KINDS[SignalKind.FACT.value]
                     or len(values) != 2 or values[0] != query_key
-                    or source_type != M4_STORE_CELL_TYPE
                     or source is None or source_tick is None or emission_index is None
                     or not lineage or lineage[-1] != source
                     or source_type not in lineage_types):

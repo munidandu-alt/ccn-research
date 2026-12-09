@@ -2,7 +2,7 @@
 
 ## Scope and interpretation
 
-The M4 pair-query result is **Store majority lookup + verified plumbing**. M4Store reads support counts accumulated from presented observations and selects their unique majority value. Its pair path supplies a compose request that already contains that value; Cp fills the supplied binding, while Mx, Gt, and In relay or validate packets and Ev reports the result. This demonstrates engine integration and uncertainty handling. It does not demonstrate composition or rule discovery.
+The M4 pair-query result is **Store majority lookup + verified plumbing**. M4Store reads support counts accumulated from presented observations and selects their unique majority value. For pair queries it sends that exact-key FACT directly to Ev, which is explicitly configured to accept stamped direct facts, and also sends a compose request whose binding already contains the retrieved value. The direct Store branch can answer without Cp; the task therefore does not measure composition or rule discovery. It demonstrates Store lookup, packet routing, and uncertainty handling.
 
 For that reason, removing Cp, Mx, Gt, or In is expected to have no effect on the single-pair task. `test_m4_single_pair_lookup_is_unchanged_when_cp_mx_gt_or_in_is_ablated` checks that expectation.
 
@@ -15,6 +15,14 @@ When a Store shard reaches capacity, it emits `STORE_FULL` for each rejected new
 The full Step 2 run uses the M1.2 world generator, seeds, train/test splits, regimes, observation repetition and noise settings. It evaluates the same `evaluate` metric function as M1.2. Comparators are Frequency, Neural-32, Constraint-no-law, Constraint-majority, and CCN-µ. Constraint-majority has the associativity prior and is reported separately; CCN-µ has no such prior. Metrics include accuracy, coverage, selective accuracy, abstention/status rates, evaluation time, memory estimate, and available operation counts. CCN-µ also records ticks, packet traffic, drops, training compute and wall-clock timing.
 
 The result CSV and mean/std summary are generated as `results/m4_step2.csv` and `results/m4_step2_summary.csv`.
+
+For the pair lookup path, Ev uses the explicit `accept_direct_facts=True`
+configuration. That generic option names no benchmark module; Ev's default
+configuration remains Cp-proof-only. The M1 chain request carries its key
+stride in the packet, so Cp has no baked-in alphabet size or key layout. The
+benchmark adapter orders relation predicates from the query graph endpoints;
+Cp then obtains the needed composition facts from St and computes the chain
+answer itself.
 
 ## Results
 
@@ -54,3 +62,76 @@ continual-learning retention, or rule discovery. The Cp chain fixture is a
 separate unit-level integration check; its small synthetic case demonstrates a
 two-fact join and the Cp ablation failure, not broad task performance. Those
 results must not be conflated with the M1.2 pair-query comparator table.
+
+## M1 relation suites and pre-registered checks
+
+The ten-seed run uses M1's 2,000/500/1,000 train, validation, and test split;
+1,000 examples per chain length 2–8; 1,000 examples per distractor count
+0/4/8/16/32; and training noise 0/5/10/20%. It uses the same seeded dataset
+generators and training observations as the M1 baselines. Two-phase retention
+uses the M1.2 32/32 split in all six worlds and ten seeds. Raw per-seed rows and
+mean/std summaries are in `results/m4_m1_suites.csv`,
+`results/m4_m1_suites_summary.csv`, `results/m4_continual.csv`, and
+`results/m4_continual_summary.csv`.
+
+### Relation-chain accuracy
+
+| Chain length | Frequency | Neural-32 | Constraint-no-law | Constraint-majority | CCN-µ |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 3 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 4 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 5 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 6 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 7 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 8 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+
+Each value is the mean over 10 seeds, 1,000 examples per seed/length. CCN-µ
+matched Frequency in 70/70 paired seed-length checks. In the distractor suite,
+all five models scored 1.000 mean accuracy at every level from 0 through 32.
+
+### Noise and continual learning
+
+| Suite | Frequency | Neural-32 | Constraint-no-law | Constraint-majority | CCN-µ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Noise 0% | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Noise 5% | 1.000 | 0.986 | 1.000 | 1.000 | 1.000 |
+| Noise 10% | 1.000 | 0.987 | 1.000 | 1.000 | 1.000 |
+| Noise 20% | 1.000 | 0.980 | 1.000 | 1.000 | 1.000 |
+
+Across the 60 world/seed two-phase checks, CCN-µ retained 100% of old correct
+answers and retrieved every promoted old pair exactly. Frequency and both
+constraint variants also retained 100%; Neural-32 retained 36.88% mean old
+accuracy after phase 2. CCN-µ's new-pair accuracy after phase 2 was 1.000.
+
+### Ablations and pre-registered failure criteria
+
+| Chain-suite ablation | Mean accuracy | Mean coverage | Interpretation |
+| --- | ---: | ---: | --- |
+| Remove Cp | 0.000 | 0.000 | Expected: no cell computes the composition; all 70 cases abstained. |
+| Remove Mx | 1.000 | 1.000 | Expected for this exact-key Store retrieval path. |
+| Remove Gt | 1.000 | 1.000 | Expected: direct typed route preserves the Cp result. |
+| Remove In | 1.000 | 1.000 | Expected: the configured route forwards the proof to Ev. |
+
+All registered failure criteria **PASS**. CCN-µ was not worse than Frequency
+on seen pairs, chains, or matched noise cases; it abstained on every unsupported
+held-out pair; old-task retention was 100%; and the primitive source/import
+check found no `experiments.*` reference. The exact paired counts and
+machine-readable decisions are in `results/m4_failure_criteria.csv`. The
+single-pair Cp/Mx/Gt/In no-effect control also passes in the M4 unit tests.
+
+### Compute cost
+
+Across the chain suite, CCN-µ averaged 5.65 ms per query versus 0.057 ms for
+Frequency (about **98×**), with 7 ticks, 16,318 operations, and 271 packets per
+query on average; it dropped no packets. Mean training time was 133.6 ms for
+CCN-µ versus 13.2 ms for Frequency (about **10×**). For the separate M1.2
+pair-query matrix, the measured evaluation overhead was about **49×** and
+training overhead about **6×**. These results show accurate execution of
+observed composition facts at substantial runtime cost; they do not show rule
+discovery or generalization to unsupported operation pairs.
+
+Per-suite causal trace digests, seed, operation budget, packet/drop counts,
+timing, and data-suite labels are retained in the raw CSVs. Full causal logs
+remain enabled in unit tests; the benchmark keeps bounded per-query traces and
+chains their digests to avoid unbounded memory growth.

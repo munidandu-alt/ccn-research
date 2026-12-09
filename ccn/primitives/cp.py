@@ -67,7 +67,12 @@ class Cp:
         for packet in packets:
             if packet.kind != SignalKind.COMPOSE_REQUEST.value:
                 if packet.kind == SignalKind.CHAIN_REQUEST.value:
-                    if len(packet.payload) == 2:
+                    # A chain request supplies its key stride and predicate
+                    # sequence. Cp knows no alphabet size or key encoding.
+                    if (3 <= len(packet.payload) <= 9
+                            and all(isinstance(value, int) and not isinstance(value, bool)
+                                    and value >= 0 for value in packet.payload)
+                            and packet.payload[0] > 0):
                         chain_requests.append(packet.payload)
                     else:
                         invalid += 1
@@ -76,7 +81,8 @@ class Cp:
                 requests.append(decode_compose_request(packet.payload))
             except (TypeError, ValueError, IndexError):
                 invalid += 1
-        chain_cost = len(chain_requests) * max(1, len(premise_packets))
+        chain_cost = sum((len(request) - 2) + len(premise_packets)
+                         for request in chain_requests)
         required = max(1, len(packets) + len(premise_packets) + sum(
             len(request.terms) + len(request.bindings)
             + sum(1 + len(values) for _, values in request.premises)
@@ -100,26 +106,38 @@ class Cp:
             for packet in packets
             if packet.kind in forward_kinds
         )
-        cached_facts = {
-            values[0]: values[1]
-            for (kind_code, values), _ in premise_packets.items()
-            if kind_code == _EVIDENCE_KINDS[SignalKind.FACT.value] and len(values) == 2
-        }
+        cached_facts = {}
+        for (kind_code, values), _ in premise_packets.items():
+            if kind_code == _EVIDENCE_KINDS[SignalKind.FACT.value] and len(values) == 2:
+                cached_facts.setdefault(values[0], set()).add(values[1])
         unresolved_chains = []
         chain_premises = []
-        for first_key, next_operand in chain_requests:
-            first_value = cached_facts.get(first_key)
-            second_key = None if first_value is None else first_value * 8 + next_operand
-            second_value = cached_facts.get(second_key) if second_key is not None else None
-            if first_value is None or second_value is None:
-                unresolved_chains.append((first_key, next_operand))
+        for chain_request in chain_requests:
+            key_stride, *predicates = chain_request
+            current = predicates[0]
+            used_facts = []
+            unresolved = False
+            ambiguous = False
+            for next_predicate in predicates[1:]:
+                fact_key = current * key_stride + next_predicate
+                values = cached_facts.get(fact_key, set())
+                if len(values) != 1:
+                    unresolved = True
+                    ambiguous = len(values) > 1
+                    break
+                result = next(iter(values))
+                used_facts.append((fact_key, result))
+                current = result
+            if unresolved:
+                unresolved_chains.append(chain_request)
+                if ambiguous:
+                    outputs.append(Packet(self.cell_id, self.target,
+                                          SignalKind.AMBIGUOUS.value))
                 continue
-            first_fact = (first_key, first_value)
-            second_fact = (second_key, second_value)
-            premises = ((3, first_fact), (3, second_fact))
+            premises = tuple((3, fact) for fact in used_facts)
             outputs.append(Packet(
                 self.cell_id, self.target, SignalKind.COMPOSITION.value,
-                encode_composition_proof((second_value,), premises),
+                encode_composition_proof((current,), premises),
             ))
             chain_premises.extend(premises)
         completed = []

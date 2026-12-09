@@ -3,7 +3,8 @@ import pytest
 from ccn.engine import Engine, RunStatus
 from ccn.primitives.cp import Cp
 from ccn.primitives.signals import (
-    ComposeRequest, SignalErrorCode, SignalKind, Variable, encode_compose_request,
+    ComposeRequest, SignalErrorCode, SignalKind, Variable, decode_composition_proof,
+    encode_compose_request,
 )
 from conftest import OverflowSource, assert_no_world_generator_access, primitive_engine
 
@@ -123,6 +124,26 @@ def test_cp_has_no_world_generator_access():
     engine = primitive_engine([composer], [])
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     assert_no_world_generator_access(composer)
+
+
+def test_cp_chain_join_uses_the_key_stride_supplied_by_request(probe):
+    composer = Cp("cp", "probe")
+    engine = primitive_engine(
+        [composer, probe],
+        [(None, "cp", SignalKind.FACT.value),
+         (None, "cp", SignalKind.CHAIN_REQUEST.value)],
+    )
+    # With stride 10, these facts encode (2,3)->5 and (5,4)->6.
+    engine.inject("cp", SignalKind.FACT.value, (23, 5))
+    engine.inject("cp", SignalKind.FACT.value, (54, 6))
+    engine.inject("cp", SignalKind.CHAIN_REQUEST.value, (10, 2, 3, 4))
+
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    composition = next(packet for packet in engine.transient_state("probe")
+                      if packet[2] == SignalKind.COMPOSITION.value)
+    values, premises = decode_composition_proof(composition[3])
+    assert values == (6,)
+    assert premises == ((3, (23, 5)), (3, (54, 6)))
 def test_cp_missing_declared_error_route_is_rejected_at_graph_build(probe):
     composer = Cp("cp", "probe")
     with pytest.raises(ValueError, match="Missing declared output routes"):
