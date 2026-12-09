@@ -28,6 +28,12 @@ class SignalKind(str, Enum):
     AMBIGUOUS = "ambiguous"
     INCONSISTENT = "inconsistent"
     UNKNOWN = "unknown"
+    GATE_REQUEST = "gate_request"
+    GATE_OPEN = "gate_open"
+    GATE_CLOSED = "gate_closed"
+    REGULATE_REQUEST = "regulate_request"
+    REGULATED = "regulated"
+    REGULATE_LEARNING = "regulate_learning"
 
 
 class SignalErrorCode(int, Enum):
@@ -35,6 +41,8 @@ class SignalErrorCode(int, Enum):
     MALFORMED_MATCH_REQUEST = 2
     MALFORMED_COMPOSE_REQUEST = 3
     MALFORMED_EVALUATION = 4
+    MALFORMED_GATE_REQUEST = 5
+    MALFORMED_REGULATION = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +160,27 @@ _EVIDENCE_KINDS = {
     SignalKind.INCONSISTENT.value: 9,
 }
 _EVIDENCE_KINDS_BY_ID = {code: kind for kind, code in _EVIDENCE_KINDS.items()}
+_SIGNAL_KIND_CODES = {kind.value: index + 1 for index, kind in enumerate(SignalKind)}
+_SIGNAL_KINDS_BY_CODE = {code: kind for kind, code in _SIGNAL_KIND_CODES.items()}
+
+
+def encode_gate_request(gate_id: int, allowed_kind: str) -> tuple[int, int]:
+    _require_nonnegative(gate_id, "gate ID")
+    if allowed_kind not in _SIGNAL_KIND_CODES or allowed_kind == SignalKind.GATE_REQUEST.value:
+        raise ValueError("Unknown or invalid gate signal kind")
+    return gate_id, _SIGNAL_KIND_CODES[allowed_kind]
+
+
+def decode_gate_request(payload: tuple[int, ...]) -> tuple[int, str]:
+    if not isinstance(payload, tuple) or len(payload) != 2:
+        raise ValueError("Malformed gate request")
+    gate_id, kind_code = payload
+    _require_nonnegative(gate_id, "gate ID")
+    _require_nonnegative(kind_code, "gate signal code")
+    kind = _SIGNAL_KINDS_BY_CODE.get(kind_code)
+    if kind is None or kind == SignalKind.GATE_REQUEST.value:
+        raise ValueError("Unknown or invalid gate signal kind")
+    return gate_id, kind
 
 
 def _encode_text(value: str | None) -> tuple[int, ...]:

@@ -6,5 +6,7 @@ from .st import St
 from .integrate import In
 from .cp import Cp
 from .ev import Ev
+from .gt import Gt
+from .rg import Rg
 
-__all__ = ["En", "Mx", "St", "In", "Cp", "Ev"]
+__all__ = ["En", "Mx", "St", "In", "Cp", "Ev", "Gt", "Rg"]

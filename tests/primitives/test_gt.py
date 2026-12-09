@@ -1,0 +1,107 @@
+import pytest
+
+from ccn.engine import Engine, RunStatus
+from ccn.primitives.gt import Gt
+from ccn.primitives.signals import SignalErrorCode, SignalKind, encode_gate_request
+from conftest import OverflowSource, assert_no_world_generator_access, primitive_engine
+
+
+def test_gt_opens_only_the_explicitly_allowed_kind(probe):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine(
+        [gate, probe],
+        [(None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "gt", SignalKind.RAW_ENTITY.value),
+         (None, "gt", SignalKind.FACT.value)],
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(7, SignalKind.RAW_ENTITY.value))
+    engine.inject("gt", SignalKind.RAW_ENTITY.value, (12,))
+    engine.inject("gt", SignalKind.FACT.value, (1, 12))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    observed = engine.transient_state("probe")
+    assert any(p[2] == SignalKind.GATE_OPEN.value and p[3] == (7, 1, 1, 12)
+               for p in observed)
+    assert any(p[2] == SignalKind.GATE_CLOSED.value and p[3] == (7, 5)
+               for p in observed)
+
+
+def test_gt_rule_is_episode_local_and_absence_closes_packet(probe):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine(
+        [gate, probe],
+        [(None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "gt", SignalKind.RAW_ENTITY.value),
+         (None, "gt", SignalKind.FACT.value)],
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(2, SignalKind.RAW_ENTITY.value))
+    engine.inject("gt", SignalKind.RAW_ENTITY.value, (4,))
+    engine.run_until_quiescent()
+    engine.end_episode()
+    engine.run_until_quiescent()
+    engine.begin_episode()
+    engine.inject("gt", SignalKind.RAW_ENTITY.value, (4,))
+    engine.run_until_quiescent()
+    assert engine.transient_state("gt") == ()
+    assert engine.transient_state("probe")[-1][2] == SignalKind.GATE_CLOSED.value
+
+
+def test_gt_malformed_request_is_reported(probe):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine(
+        [gate, probe], [(None, "gt", SignalKind.GATE_REQUEST.value)],
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value, (1,))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][3] == (
+        SignalErrorCode.MALFORMED_GATE_REQUEST.value,
+    )
+
+
+def test_gt_budget_exhaustion_emits_no_partial_gate_results(probe):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine(
+        [gate, probe],
+        [(None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "gt", SignalKind.RAW_ENTITY.value)],
+        operation_budget=2,
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(1, SignalKind.RAW_ENTITY.value))
+    engine.inject("gt", SignalKind.RAW_ENTITY.value, (1,))
+    engine.inject("gt", SignalKind.RAW_ENTITY.value, (2,))
+    result = engine.run_until_quiescent()
+    assert result.status is RunStatus.BUDGET_EXHAUSTED
+    assert all(packet[2] not in {SignalKind.GATE_OPEN.value, SignalKind.GATE_CLOSED.value}
+               for packet in engine.transient_state("probe"))
+
+
+def test_gt_reports_incomplete_after_an_episode_drop(probe):
+    gate = Gt("gt", "probe")
+    overflow = OverflowSource("overflow", "loss")
+    loss_probe = type(probe)("loss")
+    engine = primitive_engine(
+        [gate, overflow, loss_probe, probe],
+        [(None, "gt", SignalKind.RAW_ENTITY.value),
+         (None, "overflow", "start"), ("overflow", "loss", "overflow")],
+        mailbox_capacity=2,
+    )
+    engine.inject("overflow", "start")
+    engine.tick()
+    engine.inject("gt", SignalKind.RAW_ENTITY.value, (5,))
+    engine.tick()
+    engine.tick()
+    assert engine.transient_state("probe")[0][2] == SignalKind.INCOMPLETE.value
+
+
+def test_gt_does_not_access_world_generator():
+    gate = Gt("gt")
+    primitive_engine([gate], [])
+    assert_no_world_generator_access(gate)
+
+
+def test_gt_missing_declared_routes_is_rejected_at_graph_build(probe):
+    gate = Gt("gt", "probe")
+    with pytest.raises(ValueError, match="Missing declared output routes"):
+        Engine([gate, probe], [])
