@@ -9,6 +9,10 @@ from .signals import SignalErrorCode, SignalKind
 class En:
     """Canonicalize raw non-negative entity IDs into ``symbol`` packets."""
 
+    output_kinds = frozenset({
+        SignalKind.SYMBOL.value, SignalKind.ERROR.value, SignalKind.INCOMPLETE.value,
+    })
+
     cell_id: str
     output_target: str | None = None
     initial_persistent_state: tuple[()] = field(init=False, default=())

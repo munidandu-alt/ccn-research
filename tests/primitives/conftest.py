@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ccn.engine import CellResult, Packet
+from ccn.engine import CellResult, Engine, Packet
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +52,19 @@ class ProbeCell:
 @pytest.fixture
 def probe():
     return ProbeCell()
+
+
+def primitive_engine(cells, routes, **options):
+    """Build a primitive graph with all of its declared output routes wired."""
+    cell_list = tuple(cells)
+    route_set = set(routes)
+    for cell in cell_list:
+        target = getattr(cell, "target", cell.cell_id)
+        route_set.update(
+            (cell.cell_id, target, kind)
+            for kind in getattr(cell, "output_kinds", ())
+        )
+    return Engine(cell_list, route_set, **options)
 
 
 def assert_no_world_generator_access(cell) -> None:

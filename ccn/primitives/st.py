@@ -9,6 +9,11 @@ FactState = tuple[tuple[int, int], ...]
 
 @dataclass(frozen=True, slots=True)
 class St:
+    output_kinds = frozenset({
+        SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value, SignalKind.STORE_FULL.value,
+        SignalKind.NOT_FOUND.value, SignalKind.INCOMPLETE.value,
+    })
+
     cell_id: str
     output_target: str | None = None
     capacity: int = 256

@@ -218,9 +218,22 @@ class Engine:
                 raise ValueError(f"Unknown route target: {target}")
             if not isinstance(kind, str) or not kind:
                 raise ValueError("Route kind must be a non-empty string")
+        for cell in cell_list:
+            output_kinds = getattr(cell, "output_kinds", None)
+            if output_kinds is None:
+                continue
+            target = getattr(cell, "target", cell.cell_id)
+            missing = {
+                (cell.cell_id, target, kind)
+                for kind in output_kinds
+                if (cell.cell_id, target, kind) not in self._routes
+            }
+            if missing:
+                raise ValueError(f"Missing declared output routes for {cell.cell_id!r}: {sorted(missing)}")
         self._ready: list[Packet] = []
         self.tick_number = 0
         self._last_cell_id: str | None = None
+        self._next_tick_priority: str | None = None
         self._episode_ticks = 0
         self._feedback_ticks = 0
         self._episode_active = True
@@ -328,6 +341,7 @@ class Engine:
         self._episode_incomplete = False
         self._episode_budget_failures = 0
         self._episode_ticks = 0
+        self._next_tick_priority = None
         self._transient_states = {
             cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()
         }
@@ -448,7 +462,12 @@ class Engine:
         record_inputs: list[tuple[PacketPhase, str, tuple[Packet, ...], int | None]] = []
         failed_messages = 0
         scheduled = sorted(inboxes)
-        if last_cell_id is not None:
+        priority_cell = self._next_tick_priority
+        self._next_tick_priority = None
+        if priority_cell in scheduled:
+            split = scheduled.index(priority_cell)
+            scheduled = scheduled[split:] + scheduled[:split]
+        elif last_cell_id is not None:
             split = next((i for i, cell_id in enumerate(scheduled) if cell_id > last_cell_id), 0)
             scheduled = scheduled[split:] + scheduled[:split]
         try:
@@ -457,11 +476,15 @@ class Engine:
                 remaining = self.operation_budget - operations
                 if remaining < 1:
                     deferred_packets.extend(incoming)
+                    if self._next_tick_priority is None:
+                        self._next_tick_priority = cell_id
                     exhausted = True
                     continue
                 if len(incoming) > remaining:
                     deferred_packets.extend(incoming[remaining:])
                     incoming = incoming[:remaining]
+                    if self._next_tick_priority is None:
+                        self._next_tick_priority = cell_id
                     exhausted = True
 
                 phase = incoming[0].phase
@@ -519,15 +542,17 @@ class Engine:
                     required = result.required_operations
                     record_inputs.append((phase, cell_id, incoming, required))
                     emitted_by_cell[cell_id] = []
-                    last_cell_id = cell_id
                     operations += result.operations
                     exhausted = True
                     if required is not None and required > self.operation_budget:
                         # This atomic job can never fit. Consume and report it once.
                         failed_messages += len(incoming)
                         processed += len(incoming)
+                        last_cell_id = cell_id
                     else:
                         deferred_packets.extend(incoming)
+                        if self._next_tick_priority is None:
+                            self._next_tick_priority = cell_id
                     continue
                 if phase is PacketPhase.FEEDBACK and result.packets:
                     raise ValueError("Learning feedback handlers cannot emit packets")
@@ -558,6 +583,7 @@ class Engine:
                 last_cell_id = cell_id
         except Exception:
             self._ready = current_ready
+            self._next_tick_priority = priority_cell
             raise
 
         # Preserve older deferred traffic first, then arbitrate this tick's new

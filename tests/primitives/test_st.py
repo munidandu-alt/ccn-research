@@ -1,12 +1,14 @@
+import pytest
+
 from ccn.engine import Engine, Packet, RunStatus
 from ccn.primitives.signals import SignalKind
 from ccn.primitives.st import St
-from conftest import OverflowSource, assert_no_world_generator_access
+from conftest import OverflowSource, assert_no_world_generator_access, primitive_engine
 
 
 def test_st_preserves_conflicts_and_respects_capacity(probe):
     store = St("st", "probe", capacity=2)
-    engine = Engine(
+    engine = primitive_engine(
         [store, probe],
         [(None, "st", SignalKind.FACT.value), (None, "st", SignalKind.FACT_QUERY.value),
          ("st", "probe", SignalKind.FACT.value),
@@ -32,7 +34,7 @@ def test_st_preserves_conflicts_and_respects_capacity(probe):
 
 def test_st_promotes_only_received_facts_through_feedback_and_retrieves_next_episode(probe):
     store = St("st", "probe", capacity=4)
-    engine = Engine(
+    engine = primitive_engine(
         [store, probe],
         [(None, "st", SignalKind.FACT.value), (None, "st", SignalKind.FACT_PROMOTION.value),
          (None, "st", SignalKind.FACT_QUERY.value), ("st", "probe", SignalKind.FACT.value),
@@ -57,16 +59,26 @@ def test_st_promotes_only_received_facts_through_feedback_and_retrieves_next_epi
 
 def test_st_does_not_access_world_generator():
     store = St("st")
-    engine = Engine([store], [])
+    engine = primitive_engine([store], [])
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     assert_no_world_generator_access(store)
+
+
+def test_st_missing_declared_incomplete_route_is_rejected_at_graph_build(probe):
+    store = St("st", "probe")
+    with pytest.raises(ValueError, match="Missing declared output routes"):
+        Engine([store, probe], [(None, "st", SignalKind.FACT_QUERY.value),
+                                ("st", "probe", SignalKind.FACT.value),
+                                ("st", "probe", SignalKind.FACT_CONFLICT.value),
+                                ("st", "probe", SignalKind.STORE_FULL.value),
+                                ("st", "probe", SignalKind.NOT_FOUND.value)])
 
 
 def test_st_does_not_emit_confident_query_results_for_incomplete_episode(probe):
     store = St("st", "probe")
     overflow = OverflowSource("a-loss", "overflow")
     overflow_probe = type(probe)("overflow")
-    engine = Engine(
+    engine = primitive_engine(
         [overflow, store, overflow_probe, probe],
         [(None, "a-loss", "start"), (None, "st", SignalKind.FACT.value),
          (None, "st", SignalKind.FACT_QUERY.value), ("a-loss", "overflow", "overflow"),
@@ -89,7 +101,7 @@ def test_st_does_not_emit_confident_query_results_for_incomplete_episode(probe):
 
 def test_st_emits_not_found_for_missing_key(probe):
     store = St("st", "probe")
-    engine = Engine(
+    engine = primitive_engine(
         [store, probe],
         [(None, "st", SignalKind.FACT_QUERY.value),
          ("st", "probe", SignalKind.NOT_FOUND.value)],
@@ -101,7 +113,7 @@ def test_st_emits_not_found_for_missing_key(probe):
 
 def test_st_budget_overrun_is_explicit_and_logged(probe):
     store = St("st", "probe")
-    engine = Engine(
+    engine = primitive_engine(
         [store, probe],
         [(None, "st", SignalKind.FACT.value), (None, "st", SignalKind.FACT_QUERY.value),
          ("st", "probe", SignalKind.FACT.value)],
@@ -120,7 +132,7 @@ def test_st_budget_overrun_is_explicit_and_logged(probe):
 
 def test_st_persistent_fact_and_new_conflicting_fact_are_both_preserved(probe):
     store = St("st", "probe", capacity=4)
-    engine = Engine(
+    engine = primitive_engine(
         [store, probe],
         [(None, "st", SignalKind.FACT.value), (None, "st", SignalKind.FACT_QUERY.value),
          (None, "st", SignalKind.FACT_PROMOTION.value),
@@ -145,7 +157,7 @@ def test_st_persistent_fact_and_new_conflicting_fact_are_both_preserved(probe):
 
 def test_st_capacity_counts_persistent_facts(probe):
     store = St("st", "probe", capacity=1)
-    engine = Engine(
+    engine = primitive_engine(
         [store, probe],
         [(None, "st", SignalKind.FACT.value), (None, "st", SignalKind.FACT_PROMOTION.value),
          (None, "st", SignalKind.FACT_QUERY.value),
