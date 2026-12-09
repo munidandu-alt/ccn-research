@@ -65,7 +65,8 @@ results must not be conflated with the M1.2 pair-query comparator table.
 
 ## M1 relation suites and pre-registered checks
 
-The ten-seed run uses M1's 2,000/500/1,000 train, validation, and test split;
+The M1 relation suites use **D4 only**; the six-world coverage belongs to the
+separate M1.2 pair-query matrix. The ten-seed run uses M1's 2,000/500/1,000 train, validation, and test split;
 1,000 examples per chain length 2–8; 1,000 examples per distractor count
 0/4/8/16/32; and training noise 0/5/10/20%. It uses the same seeded dataset
 generators and training observations as the M1 baselines. Two-phase retention
@@ -73,6 +74,41 @@ uses the M1.2 32/32 split in all six worlds and ten seeds. Raw per-seed rows and
 mean/std summaries are in `results/m4_m1_suites.csv`,
 `results/m4_m1_suites_summary.csv`, `results/m4_continual.csv`, and
 `results/m4_continual_summary.csv`.
+
+### Held-out pair suites
+
+The `validation_heldout_training` and `E_unseen_pairs` suites use the M1
+`build_heldout_split` generator with the same seeds and test count. On
+held-out-training validation, all five models averaged 1.000 accuracy and
+coverage. On the held-out operation pairs:
+
+| Model | Accuracy | Coverage | UNKNOWN |
+| --- | ---: | ---: | ---: |
+| Frequency | 0.0000 | 0.0000 | 1.0000 |
+| Neural-32 | 0.0375 | 1.0000 | 0.0000 |
+| Constraint-no-law | 0.0000 | 0.0000 | 1.0000 |
+| Constraint-majority | 1.0000 | 1.0000 | 0.0000 |
+| CCN-µ | 0.0000 | 0.0000 | 1.0000 |
+
+These are 10-seed means over 1,000 queries per seed. Constraint-majority's
+result uses its associativity prior; it is not a no-prior comparison. CCN-µ
+abstained because its Store had no fact for the held-out composition pair.
+
+### Saturation and path-finding limits
+
+The chain and distractor suites are saturated: standard training contains
+observations for all 64 binary predicate pairs. Every model therefore scores
+1.000, and these results measure repeated lookup over observed pairs, not
+composition learning or generalization. Although Cp executes the supplied
+composition chain, these scores do not establish that the network discovered
+the operation structure.
+
+Path-finding in the distractor suite is also performed by harness code. CCN's
+`path_predicates` adapter orders or classifies paths from query endpoints;
+the baseline `infer()` routine performs its own path search. The distractor
+scores are therefore not a property of CCN-µ's cell network. When the query
+graph has no path, the CCN adapter reports UNKNOWN; with multiple paths it
+reports AMBIGUOUS.
 
 ### Relation-chain accuracy
 

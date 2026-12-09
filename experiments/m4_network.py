@@ -411,21 +411,44 @@ class CCNMicroBenchmark:
         presented = tuple((a, b, c) for a, b, c in observations)
         if not self.engine.episode_active:
             self.engine.begin_episode()
+        by_shard = [[] for _ in range(8)]
         for a, b, c in presented:
             key = a * 8 + b
-            shard = key % 8
-            self.engine.inject(f"st{shard}", SignalKind.FACT.value, (key, c))
-        train_run, train_ops, train_packets, train_ticks = self._drive()
-        if train_run.status not in (RunStatus.QUIESCENT,):
-            raise RuntimeError(f"M4 training episode did not quiesce: {train_run}")
-        promotions = [Packet(None, f"st{(a * 8 + b) % 8}",
-                             SignalKind.FACT_PROMOTION.value, (a * 8 + b, c))
-                      for a, b, c in presented]
-        self.engine.end_episode(promotions)
-        feedback_run, feedback_ops, feedback_packets, feedback_ticks = self._drive()
-        if feedback_run.status not in (RunStatus.QUIESCENT,):
-            raise RuntimeError(f"M4 training feedback did not quiesce: {feedback_run}")
-        self.engine.begin_episode()
+            by_shard[key % 8].append((key, c))
+        train_ops = train_packets = train_ticks = 0
+        feedback_ops = feedback_packets = feedback_ticks = 0
+        max_shard_size = max((len(shard_rows) for shard_rows in by_shard), default=0)
+        for start in range(0, max_shard_size, self.mailbox_capacity):
+            batch_rows = []
+            for shard, shard_rows in enumerate(by_shard):
+                shard_batch = shard_rows[start:start + self.mailbox_capacity]
+                batch_rows.extend((shard, fact) for fact in shard_batch)
+                for fact in shard_batch:
+                    self.engine.inject(f"st{shard}", SignalKind.FACT.value, fact)
+            train_run, batch_ops, batch_packets, batch_ticks = self._drive()
+            train_ops += batch_ops
+            train_packets += batch_packets
+            train_ticks += batch_ticks
+            if train_run.status is not RunStatus.QUIESCENT:
+                raise RuntimeError(f"M4 training episode did not quiesce: {train_run}")
+            promotions = [Packet(None, f"st{shard}",
+                                 SignalKind.FACT_PROMOTION.value, fact)
+                          for shard, fact in batch_rows]
+            self.engine.end_episode(promotions)
+            feedback_run, ops, packets, ticks = self._drive()
+            feedback_ops += ops
+            feedback_packets += packets
+            feedback_ticks += ticks
+            if feedback_run.status is not RunStatus.QUIESCENT:
+                raise RuntimeError(f"M4 training feedback did not quiesce: {feedback_run}")
+            self.engine.begin_episode()
+        if max_shard_size == 0:
+            self.engine.end_episode()
+            feedback_run, feedback_ops, feedback_packets, feedback_ticks = self._drive()
+            if feedback_run.status is not RunStatus.QUIESCENT:
+                raise RuntimeError(f"M4 empty training feedback did not quiesce: {feedback_run}")
+        if not self.engine.episode_active:
+            self.engine.begin_episode()
         return {
             "train_ms": (perf_counter() - started) * 1000,
             "train_operations": train_ops + feedback_ops,

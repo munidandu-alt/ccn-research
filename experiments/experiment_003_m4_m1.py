@@ -19,10 +19,11 @@ from baselines.constraint import ConstraintBaseline
 from baselines.frequency import FrequencyBaseline
 from baselines.inference import infer
 from baselines.neural import NeuralBaseline
-from ccn.types import PredictionStatus as S
+from ccn.types import Prediction, PredictionStatus as S
 from experiments.dataset import (
     NOISE_LEVELS, build_chain_suite, build_distractor_suite,
-    build_standard_split, corrupt_labels, extract_training_pair,
+    build_heldout_split, build_standard_split, corrupt_labels,
+    extract_training_pair,
 )
 from experiments.m4_network import CCNMicroBenchmark
 from experiments.world import HiddenWorld
@@ -43,7 +44,7 @@ BASELINE_FACTORIES = (
 
 
 def path_predicates(example):
-    """Order a unique premise path using only the query graph and endpoints."""
+    """Return the unique premise path, ``None`` if absent, or ``()`` if many."""
     outgoing = defaultdict(list)
     for relation in example.premises:
         outgoing[relation.subject].append(relation)
@@ -51,7 +52,8 @@ def path_predicates(example):
 
     def visit(entity, seen, predicates):
         if entity == example.target.object:
-            paths.append(tuple(predicates))
+            if predicates:
+                paths.append(tuple(predicates))
             return
         for relation in outgoing[entity]:
             if relation.object not in seen:
@@ -59,14 +61,23 @@ def path_predicates(example):
                       (*predicates, relation.predicate))
 
     visit(example.target.subject, {example.target.subject}, ())
-    if len(paths) != 1:
-        raise ValueError(f"Expected one query path, found {len(paths)}")
+    if not paths:
+        return None
+    if len(paths) > 1:
+        return ()
     return paths[0]
 
 
 def _predict(model, name, example):
     if name == "CCN-µ" or name.startswith("CCN-µ "):
-        return model.predict_chain(*path_predicates(example))
+        path = path_predicates(example)
+        if path is None:
+            return Prediction(None, 0.0, S.UNKNOWN)
+        if not path:
+            return Prediction(None, 0.0, S.AMBIGUOUS)
+        if len(path) == 1:
+            return Prediction(path[0], 1.0, S.ANSWER)
+        return model.predict_chain(*path)
     if isinstance(model, ConstraintBaseline):
         return infer(example.to_query(), model.predict_pair)
     return model.predict(example.to_query())
@@ -184,6 +195,26 @@ def run_m1_seed(seed, test_count=1000, operation_budget=20_000):
                                 model, train_ms, examples, chain_length=length,
                                 ablation=ablation))
 
+    rows.extend(run_heldout_seed(seed, test_count, operation_budget))
+
+    return rows
+
+
+def run_heldout_seed(seed, test_count=1000, operation_budget=20_000):
+    """Run M1's held-out-pair split for the same five benchmark models."""
+    world = HiddenWorld(seed)
+    heldout, _ = build_heldout_split(world, seed + 3000, test_count=test_count)
+    factories = list(BASELINE_FACTORIES) + [("CCN-µ", lambda _seed:
+                                             CCNMicroBenchmark(operation_budget=operation_budget,
+                                                               retain_causal_log=False))]
+    rows = []
+    for model_name, factory in factories:
+        model = factory(seed)
+        train_ms = _train(model, model_name, heldout.train)
+        rows.append(_record(seed, model_name, "validation_heldout_training",
+                            model, train_ms, heldout.validation))
+        rows.append(_record(seed, model_name, "E_unseen_pairs",
+                            model, train_ms, heldout.test))
     return rows
 
 
@@ -279,6 +310,33 @@ def _write_summary(path, rows, group_keys):
     for group, group_rows in groups.items():
         for metric in metrics:
             values = [row[metric] for row in group_rows if row.get(metric) is not None]
+            if values:
+                output.append(dict(zip(group_keys, group), metric=metric,
+                                   mean=statistics.mean(values),
+                                   std=statistics.stdev(values) if len(values) > 1 else None,
+                                   n=len(values)))
+    _write_rows(path, output)
+
+
+def _write_csv_summary(path, rows, group_keys):
+    """Summarize existing CSV rows whose numeric fields were parsed as text."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[tuple(row.get(key) for key in group_keys)].append(row)
+    metrics = ("accuracy", "coverage", "selective_accuracy", "unknown", "ambiguous",
+               "inconsistent", "budget_exhausted", "incomplete", "error",
+               "mean_operations", "evaluation_ms", "train_ms", "ticks", "packets", "drops")
+    fields = [*group_keys, "metric", "mean", "std", "n"]
+    output = []
+    for group, group_rows in groups.items():
+        for metric in metrics:
+            values = []
+            for row in group_rows:
+                try:
+                    if row.get(metric, "") != "":
+                        values.append(float(row[metric]))
+                except (TypeError, ValueError):
+                    continue
             if values:
                 output.append(dict(zip(group_keys, group), metric=metric,
                                    mean=statistics.mean(values),
@@ -391,11 +449,27 @@ def main():
     parser.add_argument("--continual-output", default="results/m4_continual.csv")
     parser.add_argument("--criteria-output", default="results/m4_failure_criteria.csv")
     parser.add_argument("--pair-results", default="results/m4_step2.csv")
+    parser.add_argument("--heldout-only", action="store_true",
+                        help="append only the M1 held-out-pair suites to an existing suite CSV")
     args = parser.parse_args()
     if args.seeds < 1 or args.test_count < 64 or args.budget < 1:
         parser.error("Require positive seeds/budget and test-count >= 64")
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
+    if args.heldout_only:
+        suite_path = Path(args.output)
+        existing = list(csv.DictReader(suite_path.open(newline="", encoding="utf-8")))
+        existing = [row for row in existing
+                    if row.get("suite") not in ("validation_heldout_training", "E_unseen_pairs")]
+        new_rows = []
+        for seed in range(args.seeds):
+            new_rows.extend(run_heldout_seed(seed, args.test_count, args.budget))
+            print(f"Completed held-out M1 seed {seed}", flush=True)
+        all_rows = existing + new_rows
+        _write_rows(suite_path, all_rows)
+        _write_csv_summary(suite_path.with_name(suite_path.stem + "_summary.csv"),
+                           all_rows, ("model", "suite"))
+        return
     suite_rows = []
     continual_rows = []
     for seed in range(args.seeds):
