@@ -180,3 +180,44 @@ def test_deferred_fitting_mx_job_gets_priority_and_runs_by_tick_two(probe):
                         if record.tick == 2 and record.cell_id == "z-mx")
     assert second_tick.tick == 2
     assert len(match_record.emitted) == 2
+
+
+def test_two_deferred_cells_keep_first_deferral_as_next_tick_priority(probe):
+    class BusyCell:
+        cell_id = "a-busy"
+        initial_persistent_state = ()
+        initial_transient_state = ()
+
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            if operation_budget < 3:
+                return CellResult((), 1, transient_state, budget_exhausted=True,
+                                  required_operations=3)
+            return CellResult((Packet(self.cell_id, self.cell_id, "busy"),), 3, transient_state)
+
+        def learn(self, feedback, persistent_state, operation_budget):
+            return CellResult((), max(1, len(feedback)), persistent_state)
+
+    one = Mx("m-one", "probe")
+    two = Mx("z-two", "probe")
+    request = MatchRequest(Pattern(1, (Variable(0),)), (Candidate(1, (7,)), Candidate(2, (8,))))
+    routes = [
+        (None, "a-busy", "start"), ("a-busy", "a-busy", "busy"),
+        (None, "m-one", SignalKind.MATCH_REQUEST.value),
+        (None, "z-two", SignalKind.MATCH_REQUEST.value),
+    ]
+    engine = primitive_engine([BusyCell(), one, two, probe], routes, operation_budget=5)
+    engine.inject("a-busy", "start")
+    engine.inject("m-one", SignalKind.MATCH_REQUEST.value, encode_match_request(request))
+    engine.inject("z-two", SignalKind.MATCH_REQUEST.value, encode_match_request(request))
+
+    engine.tick()
+    first_tick_failures = [record.cell_id for record in engine.causal_log
+                           if record.tick == 1 and record.budget_required == 3]
+    assert first_tick_failures == ["m-one", "z-two"]
+    engine.tick()
+
+    first = next(record for record in engine.causal_log if record.tick == 2 and record.cell_id == "m-one")
+    second = next(record for record in engine.causal_log if record.tick == 2 and record.cell_id == "z-two")
+    assert len(first.emitted) == 2
+    assert second.budget_required == 3
+    assert not second.emitted
