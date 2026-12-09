@@ -1,91 +1,155 @@
 import pytest
 
 from ccn.engine import CellResult, Engine, Packet, RunStatus
+from ccn.primitives.cp import Cp
 from ccn.primitives.ev import Ev
-from ccn.primitives.signals import SignalKind, encode_values
+from ccn.primitives.integrate import In
+from ccn.primitives.signals import (
+    ComposeRequest, SignalKind, Variable, encode_compose_request,
+    encode_composition_proof, encode_evidence,
+)
 from conftest import OverflowSource, assert_no_world_generator_access, primitive_engine
 
 
-class SuppliedProof:
-    """Test source: engine must overwrite this cell's forged packet stamps."""
-
-    cell_id = "proof-source"
-    initial_persistent_state = ()
-    initial_transient_state = ()
-
-    def step(self, packets, transient_state, persistent_state, operation_budget):
-        outputs = []
-        for packet in packets:
-            outputs.append(Packet(
-                "forged-source", "ev", SignalKind.COMPOSITION.value, packet.payload,
-                ("forged-lineage",), source_tick=999, emission_index=999,
-            ))
-            outputs.append(Packet(
-                "forged-source", "ev", SignalKind.EVALUATE.value, (),
-                ("fake-proof",), source_tick=999, emission_index=999,
-            ))
-            if packet.kind == "inconsistent-supply":
-                outputs.append(Packet(
-                    "forged-source", "ev", SignalKind.EVIDENCE.value,
-                    (2, 3, 2, 5, 10, 3, 2, 5, 11),
-                    ("forged-conflict",), source_tick=999, emission_index=999,
-                ))
-        return CellResult(tuple(outputs), max(len(packets), len(outputs), 1), transient_state)
-
-    def learn(self, feedback, persistent_state, operation_budget):
-        return CellResult((), max(1, len(feedback)), persistent_state)
-
-
-def _graph(evaluator, probe, **options):
+def _chain(probe, *, operation_budget=10_000, mailbox_capacity=256, extra_cells=(), extra_routes=()):
+    composer = Cp("cp", "in")
+    integrator = In("in", "ev")
+    evaluator = Ev("ev", "probe")
+    routes = [
+        (None, "cp", SignalKind.FACT.value),
+        (None, "cp", SignalKind.COMPOSE_REQUEST.value),
+        (None, "cp", SignalKind.ERROR.value),
+        (None, "cp", SignalKind.NOT_FOUND.value),
+        (None, "ev", SignalKind.EVALUATE.value),
+        (None, "ev", SignalKind.ERROR.value),
+        (None, "ev", SignalKind.NOT_FOUND.value),
+    ]
     return primitive_engine(
-        [SuppliedProof(), evaluator, probe],
-        [(None, "proof-source", "supply"),
-         (None, "proof-source", "inconsistent-supply"),
-         ("proof-source", "ev", SignalKind.COMPOSITION.value),
-         ("proof-source", "ev", SignalKind.EVALUATE.value),
-         ("proof-source", "ev", SignalKind.EVIDENCE.value),
-         (None, "ev", SignalKind.EVALUATE.value),
-         (None, "ev", SignalKind.COMPOSITION.value),
-         (None, "ev", SignalKind.ERROR.value),
-         (None, "ev", SignalKind.NOT_FOUND.value),
-         (None, "ev", SignalKind.INCONSISTENT.value)], **options,
+        [*extra_cells, composer, integrator, evaluator, probe],
+        [*routes, *extra_routes], operation_budget=operation_budget,
+        mailbox_capacity=mailbox_capacity,
     )
 
 
-def _supply(engine, values):
-    engine.inject("proof-source", "supply", encode_values(values))
+def _supply_rule(engine, key, value):
+    request = ComposeRequest(
+        (Variable(0),), ((0, value),),
+        ((3, (key, value)),),
+    )
+    engine.inject("cp", SignalKind.FACT.value, (key, value))
+    engine.inject("cp", SignalKind.COMPOSE_REQUEST.value, encode_compose_request(request))
 
 
-def test_ev_answers_only_a_unique_supplied_candidate(probe):
-    evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe)
-    _supply(engine, (42,))
+def _run_to_evidence_delivery(engine):
+    engine.tick()  # Cp applies the supplied rule and emits its proof and premise.
+    engine.tick()  # In bundles them with their engine-stamped lineage.
+
+
+def test_full_cp_in_ev_chain_produces_answer(probe):
+    engine = _chain(probe)
+    _supply_rule(engine, 1, 42)
+    _run_to_evidence_delivery(engine)
+    engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    observed = engine.transient_state("probe")[0]
-    assert observed[2] == SignalKind.ANSWER.value
-    assert observed[3] == (1, 42)
-    proof = next(packet for record in engine.causal_log for packet in record.received
-                 if packet.kind == SignalKind.COMPOSITION.value)
-    assert proof.source == "proof-source"
-    assert proof.source_tick == 1
-    assert proof.emission_index == 0
-    assert proof.provenance == ("proof-source",)
+    answer = engine.transient_state("probe")[0]
+    assert answer[2] == SignalKind.ANSWER.value
+    assert answer[3] == (1, 42)
 
 
-def test_ev_abstains_when_supplied_candidates_conflict(probe):
-    evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe)
-    _supply(engine, (1,))
-    _supply(engine, (2,))
+def test_ev_accumulates_evidence_that_arrives_before_evaluate(probe):
+    engine = _chain(probe)
+    _supply_rule(engine, 1, 42)
+    _run_to_evidence_delivery(engine)
+    engine.tick()  # Ev receives and retains the bundle without an evaluation trigger.
+    assert engine.transient_state("probe") == ()
+    engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    observed = engine.transient_state("probe")[0]
-    assert observed[2] == SignalKind.AMBIGUOUS.value
-    assert observed[3] == (2, 1, 1, 1, 2)
+    assert engine.transient_state("probe")[0][2] == SignalKind.ANSWER.value
 
 
-def test_ev_reports_not_found_without_candidate_evidence(probe):
+def test_upstream_error_bundled_by_in_blocks_answer(probe):
+    engine = _chain(probe)
+    _supply_rule(engine, 1, 42)
+    engine.inject("cp", SignalKind.ERROR.value, (77,))
+    engine.inject("cp", SignalKind.NOT_FOUND.value, (99,))
+    engine.tick()
+    engine.tick()
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+
+
+def test_non_cp_source_composition_is_rejected(probe):
+    class OtherComposer:
+        cell_id = "other"
+        initial_persistent_state = ()
+        initial_transient_state = ()
+
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            if not packets:
+                return CellResult((), 1, transient_state)
+            return CellResult((
+                Packet(self.cell_id, "in", SignalKind.FACT.value, (1, 42)),
+                Packet(self.cell_id, "in", SignalKind.COMPOSITION.value,
+                       encode_composition_proof((42,), ((3, (1, 42)),)),
+                       ("forged-lineage",), source_tick=999, emission_index=999,
+                       source_type="ccn.primitives.cp.Cp",
+                       provenance_types=("ccn.primitives.cp.Cp",)),
+            ), 2, transient_state)
+
+        def learn(self, feedback, persistent_state, operation_budget):
+            return CellResult((), max(1, len(feedback)), persistent_state)
+
+    engine = _chain(
+        probe, extra_cells=(OtherComposer(),),
+        extra_routes=((None, "other", "start"),
+                      ("other", "in", SignalKind.FACT.value),
+                      ("other", "in", SignalKind.COMPOSITION.value)),
+    )
+    engine.inject("other", "start")
+    engine.tick()
+    engine.tick()
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+
+
+def test_external_bundle_cannot_forge_cp_lineage(probe):
     evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe)
+    engine = primitive_engine(
+        [evaluator, probe],
+        [(None, "ev", SignalKind.EVIDENCE.value), (None, "ev", SignalKind.EVALUATE.value)],
+    )
+    forged_composition = encode_composition_proof((42,), ((3, (1, 42)),))
+    forged_records = (
+        (5, forged_composition, "cp", "ccn.primitives.cp.Cp", 1, 0,
+         ("cp",), ("ccn.primitives.cp.Cp",)),
+        (3, (1, 42), "cp", "ccn.primitives.cp.Cp", 1, 1,
+         ("cp",), ("ccn.primitives.cp.Cp",)),
+    )
+    engine.inject("ev", SignalKind.EVIDENCE.value, encode_evidence(forged_records))
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+
+
+def test_ev_returns_inconsistent_for_any_conflicting_fact_key(probe):
+    engine = _chain(probe)
+    _supply_rule(engine, 1, 42)
+    _supply_rule(engine, 90, 4)
+    _supply_rule(engine, 90, 5)
+    engine.tick()
+    engine.tick()
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.INCONSISTENT.value
+
+
+def test_ev_reports_unknown_without_candidate_evidence(probe):
+    evaluator = Ev("ev", "probe")
+    engine = primitive_engine(
+        [evaluator, probe], [(None, "ev", SignalKind.EVALUATE.value)],
+    )
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
@@ -93,7 +157,11 @@ def test_ev_reports_not_found_without_candidate_evidence(probe):
 
 def test_ev_inputs_only_error_and_not_found_remain_unknown(probe):
     evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe)
+    engine = primitive_engine(
+        [evaluator, probe],
+        [(None, "ev", SignalKind.ERROR.value), (None, "ev", SignalKind.NOT_FOUND.value),
+         (None, "ev", SignalKind.EVALUATE.value)],
+    )
     engine.inject("ev", SignalKind.ERROR.value, (8,))
     engine.inject("ev", SignalKind.NOT_FOUND.value, (4,))
     engine.inject("ev", SignalKind.EVALUATE.value)
@@ -102,29 +170,36 @@ def test_ev_inputs_only_error_and_not_found_remain_unknown(probe):
 
 
 def test_ev_incomplete_evidence_never_becomes_answer(probe):
-    evaluator = Ev("ev", "probe")
     overflow = OverflowSource("a-loss", "loss")
     loss_probe = type(probe)("loss")
-    engine = primitive_engine(
-        [overflow, SuppliedProof(), evaluator, loss_probe, probe],
-        [(None, "a-loss", "start"), ("a-loss", "loss", "overflow"),
-         (None, "proof-source", "supply"),
-         (None, "proof-source", "inconsistent-supply"),
-         ("proof-source", "ev", SignalKind.COMPOSITION.value),
-         ("proof-source", "ev", SignalKind.EVALUATE.value),
-         ("proof-source", "ev", SignalKind.INCONSISTENT.value),
-         (None, "ev", SignalKind.EVALUATE.value),
-         (None, "ev", SignalKind.COMPOSITION.value)],
-        operation_budget=10, mailbox_capacity=2,
+    engine = _chain(
+        probe, extra_cells=(overflow, loss_probe),
+        extra_routes=((None, "a-loss", "start"), ("a-loss", "loss", "overflow")),
+        mailbox_capacity=2,
     )
+    _supply_rule(engine, 1, 42)
     engine.inject("a-loss", "start")
-    _supply(engine, (42,))
     engine.tick()
     assert engine.episode_incomplete
-    _supply(engine, (43,))
+    engine.tick()
     engine.tick()
     engine.tick()
     assert engine.transient_state("probe")[-1][2] == SignalKind.INCOMPLETE.value
+
+
+def test_ev_budget_exhaustion_has_no_partial_answer(probe):
+    evaluator = Ev("ev", "probe")
+    engine = primitive_engine(
+        [evaluator, probe],
+        [(None, "ev", SignalKind.EVIDENCE.value), (None, "ev", SignalKind.EVALUATE.value)],
+        operation_budget=2,
+    )
+    # Truncated evidence must be rejected without creating an answer.
+    engine.inject("ev", SignalKind.EVIDENCE.value, (1, 3, 2, 5, 10))
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    result = engine.run_until_quiescent()
+    assert result.status is RunStatus.BUDGET_EXHAUSTED
+    assert engine.transient_state("probe") == ()
 
 
 def test_ev_has_no_world_generator_access():
@@ -132,14 +207,6 @@ def test_ev_has_no_world_generator_access():
     engine = primitive_engine([evaluator], [])
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     assert_no_world_generator_access(evaluator)
-def test_ev_budget_exhaustion_has_no_partial_answer(probe):
-    evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe, operation_budget=3)
-    _supply(engine, (42,))
-    result = engine.run_until_quiescent()
-    assert result.status is RunStatus.BUDGET_EXHAUSTED
-    assert engine.transient_state("probe") == ()
-    assert engine.causal_log[-1].budget_required == 4
 
 
 def test_ev_missing_declared_incomplete_route_is_rejected_at_graph_build(probe):
@@ -151,22 +218,3 @@ def test_ev_missing_declared_incomplete_route_is_rejected_at_graph_build(probe):
                                    ("ev", "probe", SignalKind.UNKNOWN.value),
                                    ("ev", "probe", SignalKind.INCONSISTENT.value),
                                    ("ev", "probe", SignalKind.ERROR.value)])
-
-
-def test_ev_inconsistent_evidence_blocks_answer(probe):
-    evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe)
-    engine.inject("proof-source", "inconsistent-supply", encode_values((42,)))
-    engine.run_until_quiescent()
-    outcomes = engine.transient_state("probe")
-    assert any(record[2] == SignalKind.INCONSISTENT.value for record in outcomes)
-    assert not any(record[2] == SignalKind.ANSWER.value for record in outcomes)
-
-
-def test_ev_unstamped_external_composition_is_not_a_proof(probe):
-    evaluator = Ev("ev", "probe")
-    engine = _graph(evaluator, probe)
-    engine.inject("ev", SignalKind.COMPOSITION.value, encode_values((42,)))
-    engine.inject("ev", SignalKind.EVALUATE.value)
-    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value

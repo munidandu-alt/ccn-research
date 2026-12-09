@@ -10,18 +10,25 @@ from conftest import OverflowSource, assert_no_world_generator_access, primitive
 
 def test_cp_applies_only_the_supplied_composition_grammar(probe):
     composer = Cp("cp", "probe")
-    request = ComposeRequest((Variable(0), 99, Variable(1)), ((0, 4), (1, 5)))
-    engine = primitive_engine(
-        [composer, probe], [(None, "cp", SignalKind.COMPOSE_REQUEST.value)],
+    request = ComposeRequest(
+        (Variable(0), 99, Variable(1)), ((0, 4), (1, 5)),
+        ((3, (1, 4)), (3, (2, 5))),
     )
+    engine = primitive_engine(
+        [composer, probe], [(None, "cp", SignalKind.COMPOSE_REQUEST.value),
+                            (None, "cp", SignalKind.FACT.value)],
+    )
+    engine.inject("cp", SignalKind.FACT.value, (1, 4))
+    engine.inject("cp", SignalKind.FACT.value, (2, 5))
     engine.inject("cp", SignalKind.COMPOSE_REQUEST.value, encode_compose_request(request))
 
     result = engine.run_until_quiescent()
 
     assert result.status is RunStatus.QUIESCENT
-    observed = engine.transient_state("probe")[0]
+    observed = next(packet for packet in engine.transient_state("probe")
+                    if packet[2] == SignalKind.COMPOSITION.value)
     assert observed[2] == SignalKind.COMPOSITION.value
-    assert observed[3] == (3, 4, 99, 5)
+    assert observed[3] == (3, 4, 99, 5, 2, 3, 2, 1, 4, 3, 2, 2, 5)
 
 
 def test_cp_does_not_compose_without_a_supplied_request(probe):
@@ -32,7 +39,8 @@ def test_cp_does_not_compose_without_a_supplied_request(probe):
     )
     engine.inject("cp", SignalKind.FACT.value, (2, 3))
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("probe") == ()
+    assert not any(packet[2] == SignalKind.COMPOSITION.value
+                   for packet in engine.transient_state("probe"))
 
 
 def test_cp_rejects_missing_binding_without_partial_composition(probe):
@@ -46,6 +54,20 @@ def test_cp_rejects_missing_binding_without_partial_composition(probe):
     observed = engine.transient_state("probe")[0]
     assert observed[2] == SignalKind.ERROR.value
     assert observed[3] == (SignalErrorCode.MALFORMED_COMPOSE_REQUEST.value,)
+
+
+def test_cp_rejects_bindings_without_matching_supplied_premises(probe):
+    composer = Cp("cp", "probe")
+    request = ComposeRequest((Variable(0),), ((0, 42),), ((3, (1, 99)),))
+    engine = primitive_engine(
+        [composer, probe],
+        [(None, "cp", SignalKind.COMPOSE_REQUEST.value), (None, "cp", SignalKind.FACT.value)],
+    )
+    engine.inject("cp", SignalKind.FACT.value, (1, 99))
+    engine.inject("cp", SignalKind.COMPOSE_REQUEST.value, encode_compose_request(request))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert not any(packet[2] == SignalKind.COMPOSITION.value
+                   for packet in engine.transient_state("probe"))
 
 
 def test_cp_budget_exhaustion_does_not_emit_partial_composition(probe):

@@ -59,6 +59,7 @@ def test_packets_are_delivered_on_the_following_tick():
         emitted.source, emitted.target, emitted.kind, emitted.payload,
         emitted.provenance, emitted.phase, emitted.source_tick,
         emitted.emission_index, episode_incomplete=False,
+        source_type=emitted.source_type, provenance_types=emitted.provenance_types,
     )
     assert engine.causal_log[1].emitted[0].provenance == ("input", "a", "b")
 

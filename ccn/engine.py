@@ -29,6 +29,8 @@ class Packet:
     emission_index: int | None = None  # stamped by Engine within a cell's tick output
     episode_incomplete: bool | None = None  # stamped when the engine delivers the packet
     eligibility_state: object = None  # attached by Engine to post-episode feedback
+    source_type: str | None = None  # engine-stamped fully-qualified cell class
+    provenance_types: tuple[str, ...] = ()  # engine-stamped class lineage
 
     def __post_init__(self):
         if self.source is not None and (not isinstance(self.source, str) or not self.source):
@@ -57,6 +59,12 @@ class Packet:
             raise ValueError("Packet episode_incomplete must be bool or None")
         if self.eligibility_state is not None and not _is_immutable_state(self.eligibility_state):
             raise ValueError("Packet eligibility_state must be immutable")
+        if self.source_type is not None and (not isinstance(self.source_type, str) or not self.source_type):
+            raise ValueError("Packet source_type must be a non-empty string or None")
+        if not isinstance(self.provenance_types, tuple) or any(
+            not isinstance(value, str) or not value for value in self.provenance_types
+        ):
+            raise ValueError("Packet provenance_types must be a tuple of non-empty class names")
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +303,7 @@ class Engine:
         if (
             packet.source_tick is not None or packet.emission_index is not None
             or packet.episode_incomplete is not None or packet.eligibility_state is not None
+            or packet.source_type is not None or packet.provenance_types
         ):
             raise ValueError("Packet emission and episode context are stamped by the engine")
         self._check_route(packet)
@@ -368,6 +377,7 @@ class Engine:
             if (
                 packet.source_tick is not None or packet.emission_index is not None
                 or packet.episode_incomplete is not None or packet.eligibility_state is not None
+                or packet.source_type is not None or packet.provenance_types
             ):
                 raise ValueError("Packet emission and episode context are stamped by the engine")
             marked = replace(packet, phase=PacketPhase.FEEDBACK)
@@ -561,11 +571,16 @@ class Engine:
                 lineage = tuple(dict.fromkeys(
                     value for packet in incoming for value in packet.provenance
                 )) + (cell_id,)
+                cell_type = f"{type(self._cells[cell_id]).__module__}.{type(self._cells[cell_id]).__qualname__}"
+                type_lineage = tuple(dict.fromkeys(
+                    value for packet in incoming for value in packet.provenance_types
+                )) + (cell_type,)
                 stamped = tuple(
                     replace(
                         output, source=cell_id, source_tick=tick_id,
                         emission_index=index, provenance=lineage,
                         episode_incomplete=None, eligibility_state=None,
+                        source_type=cell_type, provenance_types=type_lineage,
                     )
                     for index, output in enumerate(result.packets)
                 )

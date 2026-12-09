@@ -101,15 +101,17 @@ class ComposeRequest:
 
     terms: tuple[PatternTerm, ...]
     bindings: tuple[tuple[int, int], ...]
+    premises: tuple[tuple[int, tuple[int, ...]], ...] = ()
 
     MAX_TERMS = 256
     MAX_BINDINGS = 256
     MAX_DEPTH = 1  # Flat substitution templates have no recursive children.
 
     def __post_init__(self) -> None:
-        if not isinstance(self.terms, tuple) or not isinstance(self.bindings, tuple):
-            raise ValueError("Composition terms and bindings must be tuples")
-        if len(self.terms) > self.MAX_TERMS or len(self.bindings) > self.MAX_BINDINGS:
+        if not isinstance(self.terms, tuple) or not isinstance(self.bindings, tuple) or not isinstance(self.premises, tuple):
+            raise ValueError("Composition terms, bindings and premises must be tuples")
+        if (len(self.terms) > self.MAX_TERMS or len(self.bindings) > self.MAX_BINDINGS
+                or len(self.premises) > self.MAX_BINDINGS):
             raise ValueError("Composition request exceeds its bounded grammar limits")
         for term in self.terms:
             if isinstance(term, Variable):
@@ -122,6 +124,13 @@ class ComposeRequest:
             _require_nonnegative(binding[1], "binding value")
         if len({index for index, _ in self.bindings}) != len(self.bindings):
             raise ValueError("Composition binding indices must be unique")
+        for premise in self.premises:
+            if not isinstance(premise, tuple) or len(premise) != 2:
+                raise ValueError("Each premise must be a (kind_code, values) pair")
+            if premise[0] not in _EVIDENCE_KINDS_BY_ID or not isinstance(premise[1], tuple):
+                raise ValueError("Premise kind or values are invalid")
+            for value in premise[1]:
+                _require_nonnegative(value, "premise value")
 
 
 _EVIDENCE_KINDS = {
@@ -130,12 +139,51 @@ _EVIDENCE_KINDS = {
     SignalKind.FACT.value: 3,
     SignalKind.FACT_CONFLICT.value: 4,
     SignalKind.COMPOSITION.value: 5,
+    SignalKind.ERROR.value: 6,
+    SignalKind.NOT_FOUND.value: 7,
+    SignalKind.INCOMPLETE.value: 8,
+    SignalKind.INCONSISTENT.value: 9,
 }
 _EVIDENCE_KINDS_BY_ID = {code: kind for kind, code in _EVIDENCE_KINDS.items()}
 
 
-def decode_evidence(payload: tuple[int, ...]) -> tuple[tuple[int, tuple[int, ...]], ...]:
-    """Decode an In bundle into ``(kind_code, values)`` evidence records."""
+def _encode_text(value: str | None) -> tuple[int, ...]:
+    encoded = b"" if value is None else value.encode("utf-8")
+    return (len(encoded), *encoded)
+
+
+def _decode_text(payload: tuple[int, ...], cursor: int) -> tuple[str | None, int]:
+    if cursor >= len(payload):
+        raise ValueError("Missing text length")
+    size = payload[cursor]
+    _require_nonnegative(size, "text length")
+    cursor += 1
+    if cursor + size > len(payload):
+        raise ValueError("Incomplete text payload")
+    raw = bytes(payload[cursor:cursor + size])
+    cursor += size
+    return (raw.decode("utf-8") if raw else None), cursor
+
+
+def encode_evidence(records: tuple[tuple, ...]) -> tuple[int, ...]:
+    """Encode records with immutable engine-stamped provenance metadata."""
+    payload = [len(records)]
+    for kind_code, values, source, source_type, source_tick, emission_index, lineage, lineage_types in records:
+        payload.extend((kind_code, len(values), *values))
+        payload.extend(_encode_text(source))
+        payload.extend(_encode_text(source_type))
+        payload.extend((source_tick or 0, 0 if emission_index is None else emission_index + 1))
+        payload.append(len(lineage))
+        for cell_id in lineage:
+            payload.extend(_encode_text(cell_id))
+        payload.append(len(lineage_types))
+        for cell_type in lineage_types:
+            payload.extend(_encode_text(cell_type))
+    return tuple(payload)
+
+
+def decode_evidence(payload: tuple[int, ...]) -> tuple[tuple, ...]:
+    """Decode In records, including the engine-stamped lineage of each record."""
     if not isinstance(payload, tuple) or not payload:
         raise ValueError("Malformed evidence bundle")
     count = payload[0]
@@ -153,8 +201,38 @@ def decode_evidence(payload: tuple[int, ...]) -> tuple[tuple[int, tuple[int, ...
         values = payload[cursor + 2:cursor + 2 + value_count]
         for value in values:
             _require_nonnegative(value, "evidence value")
-        records.append((kind_code, values))
         cursor += 2 + value_count
+        source, cursor = _decode_text(payload, cursor)
+        source_type, cursor = _decode_text(payload, cursor)
+        if cursor + 3 > len(payload):
+            raise ValueError("Missing evidence provenance stamps")
+        source_tick, emission_code = payload[cursor:cursor + 2]
+        _require_nonnegative(source_tick, "evidence source tick")
+        _require_nonnegative(emission_code, "evidence emission code")
+        cursor += 2
+        lineage_count = payload[cursor]
+        _require_nonnegative(lineage_count, "evidence lineage count")
+        cursor += 1
+        lineage = []
+        for _ in range(lineage_count):
+            cell_id, cursor = _decode_text(payload, cursor)
+            if cell_id is None:
+                raise ValueError("Evidence lineage cell IDs cannot be empty")
+            lineage.append(cell_id)
+        if cursor >= len(payload):
+            raise ValueError("Missing evidence type lineage")
+        type_count = payload[cursor]
+        _require_nonnegative(type_count, "evidence type lineage count")
+        cursor += 1
+        lineage_types = []
+        for _ in range(type_count):
+            cell_type, cursor = _decode_text(payload, cursor)
+            if cell_type is None:
+                raise ValueError("Evidence lineage types cannot be empty")
+            lineage_types.append(cell_type)
+        records.append((kind_code, values, source, source_type, source_tick or None,
+                        None if emission_code == 0 else emission_code - 1,
+                        tuple(lineage), tuple(lineage_types)))
     if cursor != len(payload):
         raise ValueError("Unexpected trailing evidence values")
     return tuple(records)
@@ -162,7 +240,10 @@ def decode_evidence(payload: tuple[int, ...]) -> tuple[tuple[int, tuple[int, ...
 
 def encode_compose_request(request: ComposeRequest) -> tuple[int, ...]:
     terms = tuple(-term.index - 1 if isinstance(term, Variable) else term for term in request.terms)
-    return (len(terms), *terms, len(request.bindings), *(value for pair in request.bindings for value in pair))
+    return (len(terms), *terms, len(request.bindings),
+            *(value for pair in request.bindings for value in pair),
+            len(request.premises), *(value for code, values in request.premises
+                                     for value in (code, len(values), *values)))
 
 
 def decode_compose_request(payload: tuple[int, ...]) -> ComposeRequest:
@@ -183,11 +264,75 @@ def decode_compose_request(payload: tuple[int, ...]) -> ComposeRequest:
     if binding_count > ComposeRequest.MAX_BINDINGS:
         raise ValueError("Composition substitution exceeds binding bound")
     cursor += 1
-    if cursor + binding_count * 2 != len(payload):
+    if cursor + binding_count * 2 >= len(payload):
         raise ValueError("Malformed composition bindings")
     bindings = tuple((payload[cursor + index * 2], payload[cursor + index * 2 + 1])
                      for index in range(binding_count))
-    return ComposeRequest(terms, bindings)
+    cursor += binding_count * 2
+    premise_count = payload[cursor]
+    _require_nonnegative(premise_count, "composition premise count")
+    if premise_count > ComposeRequest.MAX_BINDINGS:
+        raise ValueError("Composition premises exceed bound")
+    cursor += 1
+    premises = []
+    for _ in range(premise_count):
+        if cursor + 2 > len(payload):
+            raise ValueError("Malformed composition premise header")
+        kind_code, value_count = payload[cursor:cursor + 2]
+        _require_nonnegative(kind_code, "premise kind")
+        _require_nonnegative(value_count, "premise length")
+        if kind_code not in _EVIDENCE_KINDS_BY_ID or cursor + 2 + value_count > len(payload):
+            raise ValueError("Invalid or incomplete composition premise")
+        values = payload[cursor + 2:cursor + 2 + value_count]
+        for value in values:
+            _require_nonnegative(value, "premise value")
+        premises.append((kind_code, values))
+        cursor += 2 + value_count
+    if cursor != len(payload):
+        raise ValueError("Unexpected trailing composition request values")
+    return ComposeRequest(terms, bindings, tuple(premises))
+
+
+def encode_composition_proof(
+    values: tuple[int, ...], premises: tuple[tuple[int, tuple[int, ...]], ...],
+) -> tuple[int, ...]:
+    return (len(values), *values, len(premises),
+            *(value for code, row in premises for value in (code, len(row), *row)))
+
+
+def decode_composition_proof(payload: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[tuple[int, tuple[int, ...]], ...]]:
+    if not isinstance(payload, tuple) or not payload:
+        raise ValueError("Malformed composition proof")
+    value_count = payload[0]
+    _require_nonnegative(value_count, "composition proof value count")
+    if value_count + 1 >= len(payload):
+        raise ValueError("Missing composition proof premise count")
+    values = payload[1:value_count + 1]
+    for value in values:
+        _require_nonnegative(value, "composition proof value")
+    cursor = value_count + 1
+    if cursor >= len(payload):
+        raise ValueError("Missing composition proof premises")
+    count = payload[cursor]
+    _require_nonnegative(count, "composition proof premise count")
+    cursor += 1
+    premises = []
+    for _ in range(count):
+        if cursor + 2 > len(payload):
+            raise ValueError("Malformed composition proof premise")
+        kind_code, value_count = payload[cursor:cursor + 2]
+        _require_nonnegative(kind_code, "composition proof kind")
+        _require_nonnegative(value_count, "composition proof premise length")
+        if kind_code not in _EVIDENCE_KINDS_BY_ID or cursor + 2 + value_count > len(payload):
+            raise ValueError("Invalid composition proof premise")
+        row = payload[cursor + 2:cursor + 2 + value_count]
+        for value in row:
+            _require_nonnegative(value, "composition proof premise value")
+        premises.append((kind_code, row))
+        cursor += 2 + value_count
+    if cursor != len(payload):
+        raise ValueError("Unexpected trailing composition proof values")
+    return values, tuple(premises)
 
 
 def encode_values(values: tuple[int, ...]) -> tuple[int, ...]:

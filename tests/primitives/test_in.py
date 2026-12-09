@@ -21,7 +21,9 @@ def test_in_bundles_typed_evidence_without_changing_payloads(probe):
     bundled = engine.transient_state("probe")[0]
     assert bundled[2] == SignalKind.EVIDENCE.value
     assert bundled[3][0] == 2
-    assert engine.transient_state("in") == ((1, 1, 12), (3, 2, 3, 12))
+    assert {(record[0], record[1]) for record in engine.transient_state("in")} == {
+        (1, (12,)), (3, (3, 12)),
+    }
 
 
 def test_in_marks_conflicting_facts_inconsistent_and_preserves_both(probe):
@@ -33,7 +35,9 @@ def test_in_marks_conflicting_facts_inconsistent_and_preserves_both(probe):
     engine.inject("in", SignalKind.FACT.value, (5, 11))
     engine.inject("in", SignalKind.FACT.value, (5, 11))  # Duplicate support cannot vote away conflict.
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("in") == ((3, 2, 5, 10), (3, 2, 5, 11))
+    assert {(record[0], record[1]) for record in engine.transient_state("in")} == {
+        (3, (5, 10)), (3, (5, 11)),
+    }
     emitted = engine.transient_state("probe")
     evidence = next(packet for packet in emitted if packet[2] == SignalKind.EVIDENCE.value)
     inconsistent = next(packet for packet in emitted if packet[2] == SignalKind.INCONSISTENT.value)
@@ -70,7 +74,7 @@ def test_in_budget_exhaustion_has_no_partial_evidence(probe):
     engine.inject("in", SignalKind.SYMBOL.value, (12,))
     result = engine.run_until_quiescent()
     assert result.status is RunStatus.BUDGET_EXHAUSTED
-    assert engine.causal_log[-1].budget_required == 4
+    assert engine.causal_log[-1].budget_required == 11
     assert engine.transient_state("probe") == ()
 
 
