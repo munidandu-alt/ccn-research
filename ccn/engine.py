@@ -26,6 +26,7 @@ class Packet:
     provenance: tuple[str, ...] = ()
     phase: PacketPhase = PacketPhase.ACTIVITY
     source_tick: int | None = None  # stamped by Engine for cell emissions
+    emission_index: int | None = None  # stamped by Engine within a cell's tick output
 
     def __post_init__(self):
         if self.source is not None and (not isinstance(self.source, str) or not self.source):
@@ -44,6 +45,12 @@ class Packet:
             raise ValueError("Packet phase must be PacketPhase")
         if self.source_tick is not None and (not isinstance(self.source_tick, int) or isinstance(self.source_tick, bool) or self.source_tick < 1):
             raise ValueError("Packet source_tick must be a positive integer or None")
+        if self.emission_index is not None and (
+            not isinstance(self.emission_index, int)
+            or isinstance(self.emission_index, bool)
+            or self.emission_index < 0
+        ):
+            raise ValueError("Packet emission_index must be a non-negative integer or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +242,11 @@ class Engine:
     def dropped_causal_records(self) -> int:
         return self._dropped_causal_records
 
+    def _append_causal_record(self, record: CausalRecord) -> None:
+        if len(self._causal_log) == self.provenance_capacity:
+            self._dropped_causal_records += 1
+        self._causal_log.append(record)
+
     def persistent_state(self, cell_id: str) -> object:
         return self._persistent_states[cell_id]
 
@@ -249,8 +261,8 @@ class Engine:
             raise TypeError("submit expects a Packet")
         if packet.phase is not PacketPhase.ACTIVITY:
             raise ValueError("Feedback packets are delivered only by end_episode")
-        if packet.source_tick is not None:
-            raise ValueError("Packet source_tick is stamped by the engine")
+        if packet.source_tick is not None or packet.emission_index is not None:
+            raise ValueError("Packet emission provenance is stamped by the engine")
         self._check_route(packet)
         self._enqueue(packet)
 
@@ -285,23 +297,6 @@ class Engine:
                 raise MailboxFullError(f"Mailbox for {packet.target!r} is full")
         self._ready.extend(batch)
 
-    def _enqueue_bounded(self, packets: Iterable[Packet]) -> tuple[tuple[Packet, ...], tuple[Packet, ...]]:
-        """Accept packets in order, dropping newest packets that exceed capacity."""
-        counts: dict[str, int] = {}
-        for queued in self._ready:
-            counts[queued.target] = counts.get(queued.target, 0) + 1
-        accepted = []
-        dropped = []
-        for packet in packets:
-            count = counts.get(packet.target, 0)
-            if count >= self.mailbox_capacity:
-                dropped.append(packet)
-                continue
-            accepted.append(packet)
-            counts[packet.target] = count + 1
-        self._ready.extend(accepted)
-        return tuple(accepted), tuple(dropped)
-
     def begin_episode(self) -> None:
         """Start an episode after all activity and feedback queues are empty."""
         if self._episode_active:
@@ -334,8 +329,8 @@ class Engine:
                 raise ValueError("Feedback must be external Packet values with source=None")
             if packet.phase is not PacketPhase.ACTIVITY:
                 raise ValueError("Pass activity packets; the engine marks them as feedback")
-            if packet.source_tick is not None:
-                raise ValueError("Packet source_tick is stamped by the engine")
+            if packet.source_tick is not None or packet.emission_index is not None:
+                raise ValueError("Packet emission provenance is stamped by the engine")
             marked = replace(packet, phase=PacketPhase.FEEDBACK)
             self._check_route(marked)
             prepared.append(marked)
@@ -349,6 +344,10 @@ class Engine:
         self._dropped_messages += len(discarded_activity)
         if discarded_activity:
             self._episode_incomplete = True
+            self._append_causal_record(CausalRecord(
+                self.tick_number, PacketPhase.ACTIVITY, "__engine__", (), (),
+                tuple(discarded_activity),
+            ))
         self._episode_active = False
         self._feedback_ticks = 0
 
@@ -373,15 +372,19 @@ class Engine:
             self._episode_incomplete = True
         if not self._episode_active and self._feedback_ticks >= self.max_ticks and self.pending_messages:
             discarded_feedback = len(self._ready)
+            discarded = tuple(self._ready)
             self._ready = []
             self._dropped_messages += discarded_feedback
             self._episode_incomplete = True
+            self._append_causal_record(CausalRecord(
+                self.tick_number, PacketPhase.FEEDBACK, "__engine__", (), (), discarded,
+            ))
         return RunResult(
             RunStatus.MAX_TICKS, ran, self.pending_messages, self._episode_incomplete
         )
 
     def tick(self) -> TickResult:
-        """Run one synchronous tick; outputs are available on the next call."""
+        """Run one synchronous tick; staged outputs become available next tick."""
         if self._episode_active:
             if self._episode_ticks >= self.max_ticks:
                 raise RuntimeError("Maximum episode tick count reached")
@@ -389,19 +392,22 @@ class Engine:
             if self._feedback_ticks >= self.max_ticks:
                 raise RuntimeError("Maximum feedback tick count reached")
         tick_id = self.tick_number + 1
+        tick_incomplete = self._episode_incomplete
         current_ready = self._ready
         inboxes: dict[str, list[Packet]] = {}
         for packet in current_ready:
             inboxes.setdefault(packet.target, []).append(packet)
         self._ready = []
 
-        operations = processed = emitted = 0
+        operations = processed = 0
         exhausted = False
         last_cell_id = self._last_cell_id
         transient_updates = {}
         persistent_updates = {}
-        records = []
-        dropped_messages = 0
+        deferred_packets: list[Packet] = []
+        emitted_by_cell: dict[str, list[Packet]] = {}
+        dropped_by_cell: dict[str, list[Packet]] = {}
+        record_inputs: list[tuple[PacketPhase, str, tuple[Packet, ...]]] = []
         scheduled = sorted(inboxes)
         if last_cell_id is not None:
             split = next((i for i, cell_id in enumerate(scheduled) if cell_id > last_cell_id), 0)
@@ -411,15 +417,12 @@ class Engine:
                 incoming = tuple(inboxes[cell_id])
                 remaining = self.operation_budget - operations
                 if remaining < 1:
-                    _, dropped = self._enqueue_bounded(incoming)
-                    dropped_messages += len(dropped)
+                    deferred_packets.extend(incoming)
                     exhausted = True
                     continue
                 if len(incoming) > remaining:
-                    batch = incoming[:remaining]
-                    _, dropped = self._enqueue_bounded(incoming[remaining:])
-                    dropped_messages += len(dropped)
-                    incoming = batch
+                    deferred_packets.extend(incoming[remaining:])
+                    incoming = incoming[:remaining]
                     exhausted = True
 
                 phase = incoming[0].phase
@@ -432,14 +435,12 @@ class Engine:
                 if phase is PacketPhase.ACTIVITY:
                     result = self._cells[cell_id].step(
                         incoming, self._transient_states[cell_id],
-                        self._persistent_states[cell_id], remaining,
-                        self._episode_incomplete or dropped_messages > 0,
+                        self._persistent_states[cell_id], remaining, tick_incomplete,
                     )
                 else:
                     result = self._cells[cell_id].learn(
                         incoming, self._transient_states[cell_id],
-                        self._persistent_states[cell_id], remaining,
-                        self._episode_incomplete or dropped_messages > 0,
+                        self._persistent_states[cell_id], remaining, tick_incomplete,
                     )
                 if not isinstance(result, CellResult):
                     raise TypeError(f"Cell {cell_id!r} must return CellResult")
@@ -466,26 +467,75 @@ class Engine:
                     value for packet in incoming for value in packet.provenance
                 )) + (cell_id,)
                 stamped = tuple(
-                    replace(output, source=cell_id, source_tick=tick_id, provenance=lineage)
-                    for output in result.packets
+                    replace(
+                        output, source=cell_id, source_tick=tick_id,
+                        emission_index=index, provenance=lineage,
+                    )
+                    for index, output in enumerate(result.packets)
                 )
                 for output in stamped:
                     self._check_route(output)
 
-                accepted, dropped = self._enqueue_bounded(stamped)
-                dropped_messages += len(dropped)
+                emitted_by_cell[cell_id] = list(stamped)
+                record_inputs.append((phase, cell_id, incoming))
                 operations += result.operations
                 processed += len(incoming)
-                emitted += len(accepted)
                 if phase is PacketPhase.ACTIVITY:
                     transient_updates[cell_id] = result.state
                 else:
                     persistent_updates[cell_id] = result.state
                 last_cell_id = cell_id
-                records.append(CausalRecord(tick_id, phase, cell_id, incoming, accepted, dropped))
         except Exception:
             self._ready = current_ready
             raise
+
+        # Preserve older deferred traffic first, then arbitrate this tick's new
+        # outputs in a canonical order independent of cell scheduling/rotation.
+        mailbox_counts: dict[str, int] = {}
+        accepted_deferred = []
+        dropped_deferred = []
+        for packet in deferred_packets:
+            count = mailbox_counts.get(packet.target, 0)
+            if count >= self.mailbox_capacity:
+                dropped_deferred.append(packet)
+            else:
+                accepted_deferred.append(packet)
+                mailbox_counts[packet.target] = count + 1
+
+        accepted_new = []
+        dropped_new = []
+        new_outputs = sorted(
+            (packet for packets in emitted_by_cell.values() for packet in packets),
+            key=lambda packet: (packet.source or "", packet.emission_index if packet.emission_index is not None else -1),
+        )
+        for packet in new_outputs:
+            count = mailbox_counts.get(packet.target, 0)
+            if count >= self.mailbox_capacity:
+                dropped_new.append(packet)
+                dropped_by_cell.setdefault(packet.source, []).append(packet)
+            else:
+                accepted_new.append(packet)
+                mailbox_counts[packet.target] = count + 1
+        accepted_by_cell = {cell_id: [] for cell_id in emitted_by_cell}
+        for packet in accepted_new:
+            accepted_by_cell[packet.source].append(packet)
+        self._ready = accepted_deferred + accepted_new
+
+        records = [
+            CausalRecord(
+                tick_id, phase, cell_id, incoming,
+                tuple(accepted_by_cell.get(cell_id, ())),
+                tuple(dropped_by_cell.get(cell_id, ())),
+            )
+            for phase, cell_id, incoming in record_inputs
+        ]
+        if dropped_deferred:
+            drop_phase = dropped_deferred[0].phase
+            records.append(CausalRecord(
+                tick_id, drop_phase, "__engine__", (), (), tuple(dropped_deferred),
+            ))
+        records.sort(key=lambda record: (record.phase.value, record.cell_id))
+        dropped_messages = len(dropped_new) + len(dropped_deferred)
 
         self.tick_number = tick_id
         if self._episode_active:
@@ -504,16 +554,14 @@ class Engine:
         if dropped_messages:
             self._episode_incomplete = True
         for record in records:
-            if len(self._causal_log) == self.provenance_capacity:
-                self._dropped_causal_records += 1
-            self._causal_log.append(record)
+            self._append_causal_record(record)
 
         return TickResult(
             tick=self.tick_number,
             status=TickStatus.BUDGET_EXHAUSTED if exhausted else TickStatus.COMPLETE,
             operations=operations,
             messages_processed=processed,
-            messages_emitted=emitted,
+            messages_emitted=len(accepted_new),
             pending_messages=len(self._ready),
             quiescent=self.is_quiescent,
             messages_dropped=dropped_messages,

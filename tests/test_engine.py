@@ -431,6 +431,9 @@ def test_timeout_with_pending_activity_can_still_deliver_feedback():
     assert engine.persistent_state("a") == (0, ("trace",), "learned")
     assert engine.causal_log[-1].phase is PacketPhase.FEEDBACK
     assert engine.causal_log[-1].received[0].kind == "reward"
+    timeout_drop = next(record for record in engine.causal_log if record.cell_id == "__engine__")
+    assert timeout_drop.phase is PacketPhase.ACTIVITY
+    assert timeout_drop.dropped[0].kind == "activity"
 
 
 def test_feedback_phase_tick_limit_discards_pending_feedback_and_terminates():
@@ -454,6 +457,9 @@ def test_feedback_phase_tick_limit_discards_pending_feedback_and_terminates():
     assert engine.episode_incomplete
     assert engine.dropped_messages == 1
     assert engine.is_quiescent
+    timeout_drop = next(record for record in engine.causal_log if record.cell_id == "__engine__")
+    assert timeout_drop.phase is PacketPhase.FEEDBACK
+    assert timeout_drop.dropped[0].payload == (2,)
     engine.begin_episode()
     assert not engine.episode_incomplete
 
@@ -475,29 +481,33 @@ def test_mailbox_overflow_during_budget_deferral_drops_newest_without_retry_loop
     assert engine.pending_messages == 1
     second = engine.tick()
     assert second.messages_processed == 1
-    assert engine.transient_state("b") == (("x", (1,)),)
+    assert engine.transient_state("b") == (("x", (2,)),)
+    assert engine.causal_log[0].dropped[0].payload == (1,)
 
 
-def test_incomplete_flag_reaches_later_cells_after_packet_loss():
-    class Overflower:
-        cell_id = "a"
+def test_renaming_cells_and_rotating_schedule_preserves_winner_and_tick_flags():
+    class Sender:
         initial_persistent_state = None
         initial_transient_state = ()
 
+        def __init__(self, cell_id, target, payload):
+            self.cell_id = cell_id
+            self.target = target
+            self.payload = payload
+
         def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
-            return CellResult(
-                (Packet("a", "b", "x", (1,)), Packet("a", "b", "x", (2,))),
-                2,
-                transient_state,
-            )
+            output = Packet(self.cell_id, self.target, "signal", (self.payload,))
+            return CellResult((output,), 1, transient_state + (episode_incomplete,))
 
         def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
             return CellResult(state=persistent_state)
 
-    class EvaluatorProbe:
-        cell_id = "z"
+    class Sink:
         initial_persistent_state = None
         initial_transient_state = ()
+
+        def __init__(self, cell_id):
+            self.cell_id = cell_id
 
         def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
             return CellResult((), 1, transient_state + (episode_incomplete,))
@@ -505,18 +515,29 @@ def test_incomplete_flag_reaches_later_cells_after_packet_loss():
         def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
             return CellResult(state=persistent_state)
 
-    engine = Engine(
-        [Overflower(), Forward("b", "b"), EvaluatorProbe()],
-        [(None, "a", "start"), (None, "z", "evaluate"),
-         ("a", "b", "x"), ("b", "b", "x")],
-        mailbox_capacity=1,
-    )
-    engine.inject("a", "start")
-    engine.inject("z", "evaluate")
+    def run(ids, rotate):
+        left, right, target = ids
+        engine = Engine(
+            [Sender(left, target, 1), Sender(right, target, 2), Sink(target)],
+            [(None, left, "start"), (None, right, "start"),
+             (left, target, "signal"), (right, target, "signal")],
+            mailbox_capacity=1,
+        )
+        if rotate:
+            engine._last_cell_id = left
+        engine.inject(left, "start")
+        engine.inject(right, "start")
+        engine.tick()
+        surviving = tuple(packet.payload for packet in engine._ready)
+        sender_flags = tuple(engine.transient_state(cell_id) for cell_id in (left, right))
+        engine.tick()
+        target_flags = engine.transient_state(target)
+        return surviving, sender_flags, target_flags, engine.episode_incomplete
 
-    engine.tick()
-    assert engine.episode_incomplete
-    assert engine.transient_state("z") == (True,)
+    ordinary = run(("a", "b", "z"), rotate=False)
+    renamed_and_rotated = run(("unit-a", "unit-b", "unit-z"), rotate=True)
+    assert ordinary == renamed_and_rotated
+    assert ordinary == (((1,),), ((False,), (False,)), (True,), True)
 
 
 def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
@@ -524,7 +545,7 @@ def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
         def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
             forged = tuple(
                 Packet("forged-source", self.target, packet.kind, packet.payload,
-                       ("forged-lineage",), source_tick=999)
+                       ("forged-lineage",), source_tick=999, emission_index=999)
                 for packet in packets
             )
             return CellResult(forged, max(1, len(packets)), transient_state)
@@ -539,4 +560,5 @@ def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
     emitted = engine.causal_log[0].emitted[0]
     assert emitted.source == "a"
     assert emitted.source_tick == 1
+    assert emitted.emission_index == 0
     assert emitted.provenance == ("external", "a")
