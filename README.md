@@ -51,3 +51,7 @@ Shuffled D4 labels per seed; 2,000 training and 500 validation examples. All mod
 ## Limitations
 
 Restricted binary composition grammar; shared graph inference and explicit entity-independent pair extraction; not general intelligence or novel architecture evidence. Graph operations are not FLOPs. Tensor memory excludes Python overhead and peak RAM. Validation is reported, not used for tuning. Ambiguity is tested with controlled cases; no full ambiguity benchmark. Depth is capped at eight edges. No CCN cells or continual learning implemented. Do not claim measured performance before execution.
+
+## M1.1
+
+Install NumPy 2.2.6 in the CPU environment. Run `python -m pytest -v`, then `python -m experiments.experiment_001_m11 --seeds 1 --test-count 100 --output results/m11_smoke.csv` and `python -m experiments.experiment_001_m11 --seeds 10 --test-count 1000 --output results/m11.csv`. Symbolic propagation is sound but incomplete, assumes clean associative observations, and does not certify all possible completions. Neural threshold is selected on seen-pair validation only and frozen during phase two. Forgetting is old accuracy before minus after, in the accuracy column of forgetting rows. No phase-one replay. Depth truncation conservatively returns BUDGET_EXHAUSTED.
