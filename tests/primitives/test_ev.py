@@ -189,7 +189,7 @@ def test_upstream_error_bundled_by_in_blocks_answer(probe):
     engine.tick()
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+    assert engine.transient_state("probe")[0][2] == SignalKind.ERROR.value
 
 
 def test_non_cp_source_composition_is_rejected(probe):
@@ -243,7 +243,7 @@ def test_external_bundle_cannot_forge_cp_lineage(probe):
     engine.inject("ev", SignalKind.EVIDENCE.value, encode_evidence(forged_records))
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+    assert engine.transient_state("probe")[0][2] == SignalKind.ERROR.value
 
 
 def test_ev_returns_inconsistent_for_any_conflicting_fact_key(probe):
@@ -268,7 +268,7 @@ def test_ev_reports_unknown_without_candidate_evidence(probe):
     assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
 
 
-def test_ev_inputs_only_error_and_not_found_remain_unknown(probe):
+def test_ev_error_is_distinct_from_not_found_when_both_present(probe):
     evaluator = Ev("ev", "probe")
     engine = primitive_engine(
         [evaluator, probe],
@@ -276,6 +276,18 @@ def test_ev_inputs_only_error_and_not_found_remain_unknown(probe):
          (None, "ev", SignalKind.EVALUATE.value)],
     )
     engine.inject("ev", SignalKind.ERROR.value, (8,))
+    engine.inject("ev", SignalKind.NOT_FOUND.value, (4,))
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.ERROR.value
+
+
+def test_ev_not_found_alone_remains_unknown(probe):
+    evaluator = Ev("ev", "probe")
+    engine = primitive_engine(
+        [evaluator, probe],
+        [(None, "ev", SignalKind.NOT_FOUND.value), (None, "ev", SignalKind.EVALUATE.value)],
+    )
     engine.inject("ev", SignalKind.NOT_FOUND.value, (4,))
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT

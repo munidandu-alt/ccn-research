@@ -17,7 +17,7 @@ class Cp:
         SignalKind.COMPOSITION.value, SignalKind.ERROR.value, SignalKind.INCOMPLETE.value,
         SignalKind.SYMBOL.value, SignalKind.MATCH.value, SignalKind.FACT.value,
         SignalKind.FACT_CONFLICT.value, SignalKind.NOT_FOUND.value,
-        SignalKind.INCONSISTENT.value,
+        SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value,
     })
 
     cell_id: str
@@ -81,6 +81,7 @@ class Cp:
             SignalKind.SYMBOL.value, SignalKind.MATCH.value, SignalKind.FACT.value,
             SignalKind.FACT_CONFLICT.value, SignalKind.INCONSISTENT.value,
             SignalKind.ERROR.value, SignalKind.NOT_FOUND.value,
+            SignalKind.AMBIGUOUS.value,
         }
         outputs.extend(
             Packet(self.cell_id, self.target, packet.kind, packet.payload)

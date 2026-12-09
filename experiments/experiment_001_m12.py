@@ -11,7 +11,7 @@ from ccn.types import PredictionStatus as S
 
 def evaluate(model,rows):
     start=time.perf_counter()
-    correct=answered=unknown=ambiguous=inconsistent=exhausted=ops=0
+    correct=answered=unknown=ambiguous=inconsistent=exhausted=incomplete=errors=ops=0
     for a,b,c in rows:
         p=model.predict_pair(a,b)
         correct+=p.status==S.ANSWER and p.predicate==c
@@ -20,6 +20,8 @@ def evaluate(model,rows):
         ambiguous+=p.status==S.AMBIGUOUS
         inconsistent+=p.status==S.INCONSISTENT
         exhausted+=p.status==S.BUDGET_EXHAUSTED
+        incomplete+=p.status==S.INCOMPLETE
+        errors+=p.status==S.ERROR
         ops+=getattr(model,"operations",0)
     n=len(rows)
     return dict(accuracy=correct/n if n else None,coverage=answered/n if n else None,
@@ -27,6 +29,7 @@ def evaluate(model,rows):
         unknown=unknown/n if n else None,ambiguous=ambiguous/n if n else None,
         inconsistent=inconsistent/n if n else None,
         exhausted=exhausted/n if n else None,search_operations=ops if isinstance(model,ConstraintBaseline) else None,
+        incomplete=incomplete/n if n else None,error=errors/n if n else None,
         evaluation_ms=(time.perf_counter()-start)*1000,test_count=n)
 
 def memory(m):
@@ -98,7 +101,7 @@ def main():
         fields=["world","model","regime","noise","suite","metric","mean","std","seeds"]
         w=csv.DictWriter(f,fieldnames=fields); w.writeheader()
         for key,rows in groups.items():
-            for metric in ("accuracy","coverage","selective_accuracy","unknown","ambiguous","inconsistent","exhausted","search_operations","evaluation_ms","train_ms","train_updates","replayed","memory_bytes"):
+            for metric in ("accuracy","coverage","selective_accuracy","unknown","ambiguous","inconsistent","exhausted","incomplete","error","search_operations","evaluation_ms","train_ms","train_updates","replayed","memory_bytes"):
                 values=[r[metric] for r in rows if r[metric] is not None]
                 if values: w.writerow(dict(zip(fields[:5],key),metric=metric,mean=statistics.mean(values),std=statistics.stdev(values) if len(values)>1 else None,seeds=len(values)))
 

@@ -12,11 +12,11 @@ from experiments.worlds_m12 import WORLDS, REGIMES, world, split, observations
 from experiments.m4_network import CCNMicroBenchmark
 
 
-def run_case(seed, kind, regime, noise, budget):
+def run_case(seed, kind, regime, noise, budget, suite="seen"):
     table = world(kind, seed)
     seen, held = split(table, seed, regime)
     train_rows = observations(seen, seed, repeats=16, noise=noise)
-    test_rows = seen
+    test_rows = seen if suite == "seen" else held[:1]
     outputs = []
 
     frequency = FrequencyBaseline()
@@ -27,7 +27,7 @@ def run_case(seed, kind, regime, noise, budget):
     frequency_metrics = evaluate(frequency, test_rows)
     outputs.append({
         "seed": seed, "world": kind, "model": "Frequency", "regime": regime,
-        "noise": noise, "suite": "seen", "structure": None,
+        "noise": noise, "suite": suite, "structure": None,
         "structure_checks": None, "violations": None,
         "train_ms": frequency_train_ms, "train_updates": len(train_rows), "replayed": 0,
         "memory_bytes": frequency.memory_bytes(), **frequency_metrics,
@@ -39,7 +39,7 @@ def run_case(seed, kind, regime, noise, budget):
     ccn_metrics = evaluate(ccn, test_rows)
     outputs.append({
         "seed": seed, "world": kind, "model": "CCN-µ", "regime": regime,
-        "noise": noise, "suite": "seen", "structure": None,
+        "noise": noise, "suite": suite, "structure": None,
         "structure_checks": None, "violations": None,
         "train_ms": ccn.train_ms, "train_updates": len(train_rows), "replayed": 0,
         "memory_bytes": ccn.memory_bytes(), **ccn_metrics,
@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--world", choices=WORLDS, default="D4")
     parser.add_argument("--regime", type=int, choices=REGIMES, default=64)
     parser.add_argument("--noise", type=float, choices=(0.0, 0.2), default=0.0)
+    parser.add_argument("--suite", choices=("seen", "heldout"), default="seen")
     parser.add_argument("--budget", type=int, default=20_000)
     parser.add_argument("--output", default="results/m4_step1.csv")
     args = parser.parse_args()
@@ -67,7 +68,9 @@ def main():
         parser.error("M1.2 noise is defined only for regimes 32, 56 and 64")
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    rows = run_case(args.seed, args.world, args.regime, args.noise, args.budget)
+    if args.suite == "heldout" and args.regime == 64:
+        parser.error("heldout smoke requires a partial regime")
+    rows = run_case(args.seed, args.world, args.regime, args.noise, args.budget, args.suite)
     path = Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
@@ -78,7 +81,10 @@ def main():
     for row in rows:
         print(f"{row['model']} {row['world']} seed={row['seed']} regime={row['regime']} "
               f"noise={row['noise']}: accuracy={row['accuracy']:.3f} "
-              f"coverage={row['coverage']:.3f} selective={row['selective_accuracy']}")
+              f"coverage={row['coverage']:.3f} selective={row['selective_accuracy']} "
+              f"unknown={row['unknown']:.3f} ambiguous={row['ambiguous']:.3f} "
+              f"inconsistent={row['inconsistent']:.3f} incomplete={row['incomplete']:.3f} "
+              f"error={row['error']:.3f}")
     print(f"Wrote {path}")
 
 

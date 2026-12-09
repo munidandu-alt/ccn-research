@@ -79,6 +79,10 @@ class Ev:
             elif packet.kind in (SignalKind.INCONSISTENT.value, SignalKind.FACT_CONFLICT.value):
                 has_inconsistent = True
         ordered_records = tuple(sorted(evidence_records, key=repr))
+        has_ambiguous = any(
+            kind_code == _EVIDENCE_KINDS[SignalKind.AMBIGUOUS.value]
+            for kind_code, *_ in ordered_records
+        )
         record_cost = sum(1 + len(values) + len(lineage) + len(lineage_types)
                           + sum(len(text.encode("utf-8")) for text in (source, source_type) if text)
                           + sum(len(text.encode("utf-8")) for text in (*lineage, *lineage_types))
@@ -92,6 +96,10 @@ class Ev:
         has_error = has_error or any(
             kind_code in (_EVIDENCE_KINDS[SignalKind.ERROR.value],
                           _EVIDENCE_KINDS[SignalKind.NOT_FOUND.value])
+            for kind_code, *_ in ordered_records
+        )
+        has_explicit_error = invalid_records > 0 or any(
+            kind_code == _EVIDENCE_KINDS[SignalKind.ERROR.value]
             for kind_code, *_ in ordered_records
         )
         for record in ordered_records:
@@ -112,8 +120,12 @@ class Ev:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
             elif has_inconsistent:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.INCONSISTENT.value))
+            elif has_explicit_error:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.ERROR.value))
             elif has_error or invalid_records:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
+            elif has_ambiguous:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value))
             else:
                 candidates, untrusted = self._candidates(ordered_records)
                 if untrusted:
