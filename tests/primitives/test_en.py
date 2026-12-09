@@ -1,6 +1,6 @@
-from ccn.engine import CellResult, Engine, RunStatus
+from ccn.engine import Engine, RunStatus
 from ccn.primitives.en import En
-from ccn.primitives.signals import SignalKind
+from ccn.primitives.signals import SignalErrorCode, SignalKind
 from conftest import OverflowSource, assert_no_world_generator_access
 
 
@@ -37,7 +37,8 @@ def test_en_does_not_read_or_encode_relation_meaning(probe):
 
 def test_en_has_no_world_generator_access():
     encoder = En("en")
-    engine = Engine([encoder], [])
+    engine = Engine([encoder], [(None, "en", SignalKind.RAW_ENTITY.value),
+                                ("en", "en", SignalKind.ERROR.value)])
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     assert_no_world_generator_access(encoder)
 
@@ -49,7 +50,8 @@ def test_en_suppresses_symbol_emission_for_incomplete_tick(probe):
     engine = Engine(
         [overflow, encoder, overflow_probe, probe],
         [(None, "a-loss", "start"), (None, "en", SignalKind.RAW_ENTITY.value),
-         ("a-loss", "overflow", "overflow"), ("en", "probe", SignalKind.SYMBOL.value)],
+         ("a-loss", "overflow", "overflow"), ("en", "probe", SignalKind.SYMBOL.value),
+         ("en", "probe", SignalKind.INCOMPLETE.value)],
         operation_budget=3,
         mailbox_capacity=2,
         max_ticks=3,
@@ -59,5 +61,19 @@ def test_en_suppresses_symbol_emission_for_incomplete_tick(probe):
     engine.tick()  # Overflow marks the tick incomplete and defers En's older input.
     assert engine.episode_incomplete
     engine.tick()  # En receives an incomplete tick and suppresses its symbol.
+    engine.tick()  # Its explicit INCOMPLETE outcome reaches the sink next tick.
 
-    assert engine.transient_state("probe") == ()
+    assert engine.transient_state("probe")[0][2] == SignalKind.INCOMPLETE.value
+
+
+def test_en_rejects_invalid_entity_with_error_packet(probe):
+    encoder = En("en", "probe")
+    engine = Engine(
+        [encoder, probe],
+        [(None, "en", SignalKind.RAW_ENTITY.value),
+         ("en", "probe", SignalKind.ERROR.value)],
+    )
+    engine.inject("en", SignalKind.RAW_ENTITY.value, (1, 2))
+    result = engine.run_until_quiescent()
+    assert result.status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][3] == (SignalErrorCode.INVALID_ENTITY.value,)

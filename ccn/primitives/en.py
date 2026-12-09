@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 
 from ccn.engine import CellResult, Packet
-from .signals import SignalKind
+from .signals import SignalErrorCode, SignalKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,16 +25,25 @@ class En:
         return self.output_target or self.cell_id
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
-        outputs = ()
-        if not any(packet.episode_incomplete for packet in packets):
-            outputs = tuple(
-                Packet(self.cell_id, self.target, SignalKind.SYMBOL.value, packet.payload, packet.provenance)
-                for packet in packets
-                if packet.kind == SignalKind.RAW_ENTITY.value
-                and len(packet.payload) == 1
-                and packet.payload[0] >= 0
-            )
-        return CellResult(outputs, max(1, len(packets)), transient_state)
+        operations = max(1, len(packets))
+        if any(packet.episode_incomplete for packet in packets):
+            outputs = (Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),)
+        else:
+            outputs = []
+            for packet in packets:
+                if packet.kind != SignalKind.RAW_ENTITY.value:
+                    continue
+                if len(packet.payload) != 1 or packet.payload[0] < 0:
+                    outputs.append(Packet(
+                        self.cell_id, self.target, SignalKind.ERROR.value,
+                        (SignalErrorCode.INVALID_ENTITY.value,),
+                    ))
+                else:
+                    outputs.append(Packet(
+                        self.cell_id, self.target, SignalKind.SYMBOL.value,
+                        packet.payload, packet.provenance,
+                    ))
+        return CellResult(tuple(outputs), max(operations, len(outputs)), transient_state)
 
     def learn(self, feedback, persistent_state, operation_budget):
         return CellResult((), max(1, len(feedback)), persistent_state)

@@ -17,6 +17,14 @@ class SignalKind(str, Enum):
     FACT_PROMOTION = "fact_promotion"
     FACT_CONFLICT = "fact_conflict"
     STORE_FULL = "store_full"
+    NOT_FOUND = "not_found"
+    INCOMPLETE = "incomplete"
+    ERROR = "error"
+
+
+class SignalErrorCode(int, Enum):
+    INVALID_ENTITY = 1
+    MALFORMED_MATCH_REQUEST = 2
 
 
 @dataclass(frozen=True, slots=True)

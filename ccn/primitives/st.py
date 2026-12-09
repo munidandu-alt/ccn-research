@@ -35,14 +35,16 @@ class St:
             for packet in packets
             if packet.kind == SignalKind.FACT.value
         })
+        incomplete = any(packet.episode_incomplete for packet in packets)
         outputs = []
         for fact in incoming_facts:
             if fact in facts or fact in persistent:
                 continue
             if len(facts | persistent) >= self.capacity:
-                outputs.append(Packet(
-                    self.cell_id, self.target, SignalKind.STORE_FULL.value, fact
-                ))
+                if not incomplete:
+                    outputs.append(Packet(
+                        self.cell_id, self.target, SignalKind.STORE_FULL.value, fact
+                    ))
             else:
                 facts.add(fact)
 
@@ -58,10 +60,13 @@ class St:
         operations = max(1, len(packets) + scan_operations)
         if operations > operation_budget:
             return CellResult(
-                (), operation_budget, transient_state, budget_exhausted=True
+                (), max(1, len(packets)), transient_state,
+                budget_exhausted=True, required_operations=operations,
             )
 
-        if not any(packet.episode_incomplete for packet in packets):
+        if incomplete:
+            outputs = [Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value)]
+        else:
             for key in query_keys:
                 matches = tuple((fact_key, value) for fact_key, value in available if fact_key == key)
                 outputs.extend(
@@ -74,6 +79,14 @@ class St:
                         self.cell_id, self.target, SignalKind.FACT_CONFLICT.value,
                         (key, len(distinct_values)),
                     ))
+                elif not matches:
+                    outputs.append(Packet(
+                        self.cell_id, self.target, SignalKind.NOT_FOUND.value, (key,),
+                    ))
+        operations = max(operations, len(outputs))
+        if operations > operation_budget:
+            return CellResult((), max(1, len(packets)), transient_state,
+                              budget_exhausted=True, required_operations=operations)
         return CellResult(
             tuple(outputs), operations, tuple(sorted(facts))
         )

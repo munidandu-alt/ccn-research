@@ -1,5 +1,7 @@
 from dataclasses import FrozenInstanceError, dataclass, fields
-import inspect
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -53,12 +55,17 @@ def probe():
 
 
 def assert_no_world_generator_access(cell) -> None:
-    module = inspect.getmodule(type(cell))
-    source = inspect.getsource(module)
-    assert "experiments.world" not in source
-    assert "worlds_m12" not in source
-    assert "world_generator" not in source
-    assert "oracle" not in source.lower()
+    repo_root = Path(__file__).resolve().parents[2]
+    check = (
+        "import sys; import ccn.primitives; "
+        "assert not any(name == 'experiments' or name.startswith('experiments.') "
+        "for name in sys.modules), [name for name in sys.modules "
+        "if name == 'experiments' or name.startswith('experiments.')]"
+    )
+    subprocess.run(
+        [sys.executable, "-c", check], cwd=repo_root, check=True,
+        capture_output=True, text=True,
+    )
     for field in fields(cell):
         assert not any(token in field.name.lower() for token in ("world", "generator", "oracle", "table"))
         assert not isinstance(getattr(cell, field.name), (list, dict, set))

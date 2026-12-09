@@ -434,7 +434,7 @@ def test_timeout_with_pending_activity_can_still_deliver_feedback():
     assert engine.episode_incomplete
     assert engine.pending_messages == 1
     feedback = engine.run_until_quiescent()
-    assert feedback.status is RunStatus.QUIESCENT
+    assert feedback.status is RunStatus.INCOMPLETE
     assert engine.persistent_state("a") == (0, ("trace",), "learned")
     assert engine.causal_log[-1].phase is PacketPhase.FEEDBACK
     assert engine.causal_log[-1].received[0].kind == "reward"

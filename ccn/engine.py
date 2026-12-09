@@ -64,15 +64,17 @@ class CellResult:
     """Cell output, next phase-local state, and declared operation cost.
 
     At least one operation must be charged for each input packet; implementations
-    should include additional work in the reported cost. A cell that cannot
-    complete atomically within the available budget can set ``budget_exhausted``
-    and emit no packets; the engine defers its input to a later tick.
+    should include additional work in the reported cost. If an atomic job cannot
+    complete within this tick's remaining budget, it can set ``budget_exhausted``
+    and report ``required_operations``. The engine charges only ``operations``;
+    if the job exceeds the full per-tick budget it fails once instead of retrying.
     """
 
     packets: tuple[Packet, ...] = ()
     operations: int = 1
     state: object = None
     budget_exhausted: bool = False
+    required_operations: int | None = None
 
 
 class Cell(Protocol):
@@ -108,6 +110,8 @@ class TickStatus(Enum):
 
 class RunStatus(Enum):
     QUIESCENT = auto()
+    INCOMPLETE = auto()
+    BUDGET_EXHAUSTED = auto()
     MAX_TICKS = auto()
 
 
@@ -121,6 +125,7 @@ class TickResult:
     pending_messages: int
     quiescent: bool
     messages_dropped: int = 0
+    failed_messages: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +134,7 @@ class RunResult:
     ticks: int
     pending_messages: int
     incomplete: bool = False
+    failed_messages: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +145,7 @@ class CausalRecord:
     received: tuple[Packet, ...]
     emitted: tuple[Packet, ...]
     dropped: tuple[Packet, ...] = ()
+    budget_required: int | None = None
 
 
 class MailboxFullError(RuntimeError):
@@ -218,6 +225,7 @@ class Engine:
         self._feedback_ticks = 0
         self._episode_active = True
         self._episode_incomplete = False
+        self._episode_budget_failures = 0
         self._causal_log: deque[CausalRecord] = deque(maxlen=provenance_capacity)
         self._dropped_causal_records = 0
         self._dropped_messages = 0
@@ -318,6 +326,7 @@ class Engine:
             raise RuntimeError("Cannot begin an episode while messages are pending")
         self._episode_active = True
         self._episode_incomplete = False
+        self._episode_budget_failures = 0
         self._episode_ticks = 0
         self._transient_states = {
             cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()
@@ -374,16 +383,16 @@ class Engine:
         ):
             raise ValueError("max_ticks must be a non-negative integer")
         if self.is_quiescent:
-            return RunResult(RunStatus.QUIESCENT, 0, 0, self._episode_incomplete)
+            return self._run_result(0)
         phase_ticks = self._episode_ticks if self._episode_active else self._feedback_ticks
         remaining = max(0, self.max_ticks - phase_ticks)
         limit = remaining if max_ticks is None else min(remaining, max_ticks)
         ran = 0
         for _ in range(limit):
-            self.tick()
+            tick_result = self.tick()
             ran += 1
             if self.is_quiescent:
-                return RunResult(RunStatus.QUIESCENT, ran, 0, self._episode_incomplete)
+                return self._run_result(ran)
         if self.pending_messages:
             self._episode_incomplete = True
         if not self._episode_active and self._feedback_ticks >= self.max_ticks and self.pending_messages:
@@ -396,7 +405,20 @@ class Engine:
                 self.tick_number, PacketPhase.FEEDBACK, "__engine__", (), (), discarded,
             ))
         return RunResult(
-            RunStatus.MAX_TICKS, ran, self.pending_messages, self._episode_incomplete
+            RunStatus.MAX_TICKS, ran, self.pending_messages,
+            self._episode_incomplete, self._episode_budget_failures,
+        )
+
+    def _run_result(self, ticks: int) -> RunResult:
+        if self._episode_budget_failures:
+            status = RunStatus.BUDGET_EXHAUSTED
+        elif self._episode_incomplete:
+            status = RunStatus.INCOMPLETE
+        else:
+            status = RunStatus.QUIESCENT
+        return RunResult(
+            status, ticks, self.pending_messages, self._episode_incomplete,
+            self._episode_budget_failures,
         )
 
     def tick(self) -> TickResult:
@@ -423,7 +445,8 @@ class Engine:
         deferred_packets: list[Packet] = []
         emitted_by_cell: dict[str, list[Packet]] = {}
         dropped_by_cell: dict[str, list[Packet]] = {}
-        record_inputs: list[tuple[PacketPhase, str, tuple[Packet, ...]]] = []
+        record_inputs: list[tuple[PacketPhase, str, tuple[Packet, ...], int | None]] = []
+        failed_messages = 0
         scheduled = sorted(inboxes)
         if last_cell_id is not None:
             split = next((i for i, cell_id in enumerate(scheduled) if cell_id > last_cell_id), 0)
@@ -469,6 +492,12 @@ class Engine:
                     raise TypeError(f"Cell {cell_id!r} must return CellResult")
                 if not isinstance(result.budget_exhausted, bool):
                     raise TypeError(f"Cell {cell_id!r} budget_exhausted must be bool")
+                if result.required_operations is not None and (
+                    not isinstance(result.required_operations, int)
+                    or isinstance(result.required_operations, bool)
+                    or result.required_operations < 1
+                ):
+                    raise ValueError(f"Cell {cell_id!r} reported invalid required_operations")
                 if (
                     not isinstance(result.operations, int)
                     or isinstance(result.operations, bool)
@@ -487,9 +516,18 @@ class Engine:
                 if result.budget_exhausted:
                     if result.packets:
                         raise ValueError("Budget-exhausted cells cannot emit partial results")
-                    deferred_packets.extend(incoming)
+                    required = result.required_operations
+                    record_inputs.append((phase, cell_id, incoming, required))
+                    emitted_by_cell[cell_id] = []
+                    last_cell_id = cell_id
                     operations += result.operations
                     exhausted = True
+                    if required is not None and required > self.operation_budget:
+                        # This atomic job can never fit. Consume and report it once.
+                        failed_messages += len(incoming)
+                        processed += len(incoming)
+                    else:
+                        deferred_packets.extend(incoming)
                     continue
                 if phase is PacketPhase.FEEDBACK and result.packets:
                     raise ValueError("Learning feedback handlers cannot emit packets")
@@ -510,7 +548,7 @@ class Engine:
                     self._check_route(output)
 
                 emitted_by_cell[cell_id] = list(stamped)
-                record_inputs.append((phase, cell_id, incoming))
+                record_inputs.append((phase, cell_id, incoming, None))
                 operations += result.operations
                 processed += len(incoming)
                 if phase is PacketPhase.ACTIVITY:
@@ -558,9 +596,9 @@ class Engine:
             CausalRecord(
                 tick_id, phase, cell_id, incoming,
                 tuple(accepted_by_cell.get(cell_id, ())),
-                tuple(dropped_by_cell.get(cell_id, ())),
+                tuple(dropped_by_cell.get(cell_id, ())), budget_required,
             )
-            for phase, cell_id, incoming in record_inputs
+            for phase, cell_id, incoming, budget_required in record_inputs
         ]
         if dropped_deferred:
             drop_phase = dropped_deferred[0].phase
@@ -586,16 +624,20 @@ class Engine:
         self._dropped_messages += dropped_messages
         if dropped_messages:
             self._episode_incomplete = True
+        self._episode_budget_failures += failed_messages
+        if failed_messages:
+            self._episode_incomplete = True
         for record in records:
             self._append_causal_record(record)
 
         return TickResult(
             tick=self.tick_number,
-            status=TickStatus.BUDGET_EXHAUSTED if exhausted else TickStatus.COMPLETE,
+            status=TickStatus.BUDGET_EXHAUSTED if exhausted or failed_messages else TickStatus.COMPLETE,
             operations=operations,
             messages_processed=processed,
             messages_emitted=len(accepted_new),
             pending_messages=len(self._ready),
             quiescent=self.is_quiescent,
             messages_dropped=dropped_messages,
+            failed_messages=failed_messages,
         )

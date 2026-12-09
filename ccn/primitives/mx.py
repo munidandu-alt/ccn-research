@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from ccn.engine import CellResult, Packet
 from .signals import (
     MatchRequest,
+    SignalErrorCode,
     SignalKind,
     Variable,
     decode_match_request,
@@ -29,27 +30,43 @@ class Mx:
         return self.output_target or self.cell_id
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
-        requests = tuple(
-            decode_match_request(packet.payload)
-            for packet in packets
-            if packet.kind == SignalKind.MATCH_REQUEST.value
-        )
+        requests = []
+        invalid_count = 0
+        for packet in packets:
+            if packet.kind != SignalKind.MATCH_REQUEST.value:
+                continue
+            try:
+                requests.append(decode_match_request(packet.payload))
+            except (TypeError, ValueError, IndexError):
+                invalid_count += 1
         required_operations = len(packets) + sum(
             len(request.candidates) * max(1, len(request.pattern.terms))
             for request in requests
         )
+        required_operations += invalid_count
         required_operations = max(1, required_operations)
         if required_operations > operation_budget:
             return CellResult(
-                (), operation_budget, transient_state, budget_exhausted=True
+                (), max(1, len(packets)), transient_state,
+                budget_exhausted=True, required_operations=required_operations,
             )
         if any(packet.episode_incomplete for packet in packets):
-            return CellResult((), required_operations, transient_state)
+            return CellResult((Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),),
+                              max(required_operations, 1), transient_state)
 
         outputs = []
+        outputs.extend(
+            Packet(self.cell_id, self.target, SignalKind.ERROR.value,
+                   (SignalErrorCode.MALFORMED_MATCH_REQUEST.value,))
+            for _ in range(invalid_count)
+        )
         for request in requests:
             outputs.extend(self._match_request(request))
-        return CellResult(tuple(outputs), required_operations, transient_state)
+        operations = max(required_operations, len(outputs))
+        if operations > operation_budget:
+            return CellResult((), max(1, len(packets)), transient_state,
+                              budget_exhausted=True, required_operations=operations)
+        return CellResult(tuple(outputs), operations, transient_state)
 
     def _match_request(self, request: MatchRequest) -> tuple[Packet, ...]:
         matches = []
