@@ -283,6 +283,10 @@ class Engine:
     def causal_log(self) -> tuple[CausalRecord, ...]:
         return tuple(self._causal_log)
 
+    def clear_causal_log(self) -> None:
+        """Clear retained diagnostic records without changing engine state."""
+        self._causal_log.clear()
+
     @property
     def dropped_messages(self) -> int:
         """Number of internally generated/deferred packets dropped at capacity."""

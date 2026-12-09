@@ -1,0 +1,3 @@
+seed,world,model,regime,noise,suite,structure,structure_checks,violations,train_ms,train_updates,replayed,memory_bytes,accuracy,coverage,selective_accuracy,unknown,ambiguous,inconsistent,exhausted,search_operations,incomplete,error,evaluation_ms,test_count,ticks,operations,packets,drops,evaluation_wall_ms,train_ticks,train_operations,train_packets
+0,D4,Frequency,64,0.2,seen,,,,7.025899998552632,1024,0,4096,1.0,1.0,1.0,0.0,0.0,0.0,0.0,,0.0,0.0,1.1842000021715648,64,,,,,,,,
+0,D4,CCN-µ,64,0.2,seen,,,,62.789099996734876,1024,0,5448,1.0,1.0,1.0,0.0,0.0,0.0,0.0,,0.0,0.0,50.56209999747807,64,432,149414,1203,0,49.74330002005445,2,4096,2048

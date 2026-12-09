@@ -11,10 +11,14 @@ CP_CELL_TYPE = "ccn.primitives.cp.Cp"
 GT_CELL_TYPE = "ccn.primitives.gt.Gt"
 IN_CELL_TYPE = "ccn.primitives.integrate.In"
 
-
 @dataclass(frozen=True, slots=True)
 class Ev:
-    """Return a unique supplied composition, or abstain for missing/ambiguous data."""
+    """Return a unique Cp proof, or optionally a stamped direct fact.
+
+    ``accept_direct_facts`` is an explicit mode for tasks whose contract is
+    exact key/value retrieval. The default remains proof-only: a plain FACT
+    cannot answer unless this option is enabled.
+    """
 
     output_kinds = frozenset({
         SignalKind.ANSWER.value, SignalKind.UNKNOWN.value, SignalKind.AMBIGUOUS.value,
@@ -23,6 +27,7 @@ class Ev:
 
     cell_id: str
     output_target: str | None = None
+    accept_direct_facts: bool = False
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -31,6 +36,8 @@ class Ev:
             raise ValueError("cell_id must be a non-empty string")
         if self.output_target is not None and (not isinstance(self.output_target, str) or not self.output_target):
             raise ValueError("output_target must be a non-empty string or None")
+        if not isinstance(self.accept_direct_facts, bool):
+            raise ValueError("accept_direct_facts must be a bool")
 
     @property
     def target(self) -> str:
@@ -44,7 +51,14 @@ class Ev:
                 max(1, len(packets)), transient_state,
             )
         requests = [packet for packet in packets if packet.kind == SignalKind.EVALUATE.value]
-        invalid_requests = sum(bool(packet.payload) for packet in requests)
+        def valid_evaluation(packet):
+            payload = packet.payload
+            return (not payload or (len(payload) == 2 and payload[0] == 0)
+                    or (len(payload) == 3 and payload[0] == 1))
+
+        invalid_requests = sum(not valid_evaluation(packet) for packet in requests)
+        query_mode = requests[-1].payload[0] if requests and requests[-1].payload else None
+        query_key = requests[-1].payload[1] if query_mode in (0, 1) else None
         prior_records, prior_error, prior_inconsistent = self._unpack_state(transient_state)
         evidence_records = set(prior_records)
         has_error = prior_error
@@ -79,6 +93,10 @@ class Ev:
             elif packet.kind in (SignalKind.INCONSISTENT.value, SignalKind.FACT_CONFLICT.value):
                 has_inconsistent = True
         ordered_records = tuple(sorted(evidence_records, key=repr))
+        has_ambiguous = any(
+            kind_code == _EVIDENCE_KINDS[SignalKind.AMBIGUOUS.value]
+            for kind_code, *_ in ordered_records
+        )
         record_cost = sum(1 + len(values) + len(lineage) + len(lineage_types)
                           + sum(len(text.encode("utf-8")) for text in (source, source_type) if text)
                           + sum(len(text.encode("utf-8")) for text in (*lineage, *lineage_types))
@@ -92,6 +110,10 @@ class Ev:
         has_error = has_error or any(
             kind_code in (_EVIDENCE_KINDS[SignalKind.ERROR.value],
                           _EVIDENCE_KINDS[SignalKind.NOT_FOUND.value])
+            for kind_code, *_ in ordered_records
+        )
+        has_explicit_error = invalid_records > 0 or any(
+            kind_code == _EVIDENCE_KINDS[SignalKind.ERROR.value]
             for kind_code, *_ in ordered_records
         )
         for record in ordered_records:
@@ -112,10 +134,17 @@ class Ev:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
             elif has_inconsistent:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.INCONSISTENT.value))
+            elif has_explicit_error:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.ERROR.value))
             elif has_error or invalid_records:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
+            elif has_ambiguous:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value))
             else:
                 candidates, untrusted = self._candidates(ordered_records)
+                if (self.accept_direct_facts and query_mode == 0
+                        and query_key is not None):
+                    candidates.update(self._direct_fact_candidates(ordered_records, query_key))
                 if untrusted:
                     outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
                 elif not candidates:
@@ -135,6 +164,21 @@ class Ev:
                               budget_exhausted=True, required_operations=operations)
         new_state = (ordered_records, has_error, has_inconsistent)
         return CellResult(tuple(outputs), operations, new_state)
+
+    @staticmethod
+    def _direct_fact_candidates(records, query_key):
+        """Accept exact-key FACTs only with valid engine stamps."""
+        candidates = set()
+        for record in records:
+            kind_code, values, source, source_type, source_tick, emission_index, lineage, lineage_types = record
+            if (kind_code != _EVIDENCE_KINDS[SignalKind.FACT.value]
+                    or len(values) != 2 or values[0] != query_key
+                    or source is None or source_tick is None or emission_index is None
+                    or not lineage or lineage[-1] != source
+                    or source_type not in lineage_types):
+                continue
+            candidates.add((values[1],))
+        return candidates
 
     @staticmethod
     def _unpack_state(state):

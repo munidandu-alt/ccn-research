@@ -1,4 +1,7 @@
 import pytest
+import subprocess
+import sys
+from pathlib import Path
 
 from ccn.engine import CellResult, Engine, Packet, RunStatus
 from ccn.primitives.cp import Cp
@@ -189,7 +192,7 @@ def test_upstream_error_bundled_by_in_blocks_answer(probe):
     engine.tick()
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+    assert engine.transient_state("probe")[0][2] == SignalKind.ERROR.value
 
 
 def test_non_cp_source_composition_is_rejected(probe):
@@ -243,7 +246,7 @@ def test_external_bundle_cannot_forge_cp_lineage(probe):
     engine.inject("ev", SignalKind.EVIDENCE.value, encode_evidence(forged_records))
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+    assert engine.transient_state("probe")[0][2] == SignalKind.ERROR.value
 
 
 def test_ev_returns_inconsistent_for_any_conflicting_fact_key(probe):
@@ -268,7 +271,7 @@ def test_ev_reports_unknown_without_candidate_evidence(probe):
     assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
 
 
-def test_ev_inputs_only_error_and_not_found_remain_unknown(probe):
+def test_ev_error_is_distinct_from_not_found_when_both_present(probe):
     evaluator = Ev("ev", "probe")
     engine = primitive_engine(
         [evaluator, probe],
@@ -279,7 +282,69 @@ def test_ev_inputs_only_error_and_not_found_remain_unknown(probe):
     engine.inject("ev", SignalKind.NOT_FOUND.value, (4,))
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.ERROR.value
+
+
+def test_ev_not_found_alone_remains_unknown(probe):
+    evaluator = Ev("ev", "probe")
+    engine = primitive_engine(
+        [evaluator, probe],
+        [(None, "ev", SignalKind.NOT_FOUND.value), (None, "ev", SignalKind.EVALUATE.value)],
+    )
+    engine.inject("ev", SignalKind.NOT_FOUND.value, (4,))
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
+
+
+def test_ev_direct_fact_answer_requires_explicit_mode_and_engine_stamps(probe):
+    class FactSource:
+        cell_id = "fact-source"
+        initial_persistent_state = ()
+        initial_transient_state = ()
+
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            if not packets:
+                return CellResult((), 1, transient_state)
+            return CellResult((Packet(self.cell_id, "ev", SignalKind.FACT.value,
+                                      (7, 42)),), 1, transient_state)
+
+        def learn(self, feedback, persistent_state, operation_budget):
+            return CellResult((), max(1, len(feedback)), persistent_state)
+
+    for enabled, expected in ((False, SignalKind.UNKNOWN.value),
+                              (True, SignalKind.ANSWER.value)):
+        evaluator = Ev("ev", "probe", accept_direct_facts=enabled)
+        source = FactSource()
+        engine = primitive_engine(
+            [source, evaluator, probe],
+            [(None, "fact-source", "start"), ("fact-source", "ev", SignalKind.FACT.value),
+             (None, "ev", SignalKind.EVALUATE.value)],
+        )
+        engine.inject("fact-source", "start")
+        assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+        engine.inject("ev", SignalKind.EVALUATE.value, (0, 7))
+        assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+        assert engine.transient_state("probe")[0][2] == expected
+
+
+def test_primitives_do_not_reference_or_import_experiments_modules():
+    primitive_dir = Path(__file__).resolve().parents[2] / "ccn" / "primitives"
+    source_references = [path.name for path in primitive_dir.glob("*.py")
+                         if "experiments." in path.read_text(encoding="utf-8")]
+    assert source_references == []
+    module_names = [f"ccn.primitives.{path.stem}" for path in primitive_dir.glob("*.py")
+                    if path.name != "__init__.py"]
+    code = (
+        "import importlib, sys; "
+        f"[importlib.import_module({module_names!r}[i]) for i in range({len(module_names)})]; "
+        "loaded = [name for name in sys.modules "
+        "if name == 'experiments' or name.startswith('experiments.')]; "
+        "assert not loaded, loaded"
+    )
+    repo_root = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "-c", code], cwd=repo_root, check=True,
+                   capture_output=True, text=True)
 
 
 def test_ev_incomplete_evidence_never_becomes_answer(probe):

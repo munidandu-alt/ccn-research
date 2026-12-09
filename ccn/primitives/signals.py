@@ -34,6 +34,7 @@ class SignalKind(str, Enum):
     REGULATE_REQUEST = "regulate_request"
     REGULATED = "regulated"
     REGULATE_LEARNING = "regulate_learning"
+    CHAIN_REQUEST = "chain_request"
 
 
 class SignalErrorCode(int, Enum):
@@ -158,6 +159,7 @@ _EVIDENCE_KINDS = {
     SignalKind.NOT_FOUND.value: 7,
     SignalKind.INCOMPLETE.value: 8,
     SignalKind.INCONSISTENT.value: 9,
+    SignalKind.AMBIGUOUS.value: 10,
 }
 _EVIDENCE_KINDS_BY_ID = {code: kind for kind, code in _EVIDENCE_KINDS.items()}
 _SIGNAL_KIND_CODES = {kind.value: index + 1 for index, kind in enumerate(SignalKind)}
