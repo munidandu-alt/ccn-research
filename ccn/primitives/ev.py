@@ -1,0 +1,203 @@
+"""Evaluate supplied candidate evidence with explicit abstention outcomes."""
+from dataclasses import dataclass, field
+
+from ccn.engine import CellResult, Packet
+from .signals import (
+    SignalErrorCode, SignalKind, _EVIDENCE_KINDS, decode_composition_proof,
+    decode_evidence,
+)
+
+CP_CELL_TYPE = "ccn.primitives.cp.Cp"
+GT_CELL_TYPE = "ccn.primitives.gt.Gt"
+IN_CELL_TYPE = "ccn.primitives.integrate.In"
+
+
+@dataclass(frozen=True, slots=True)
+class Ev:
+    """Return a unique supplied composition, or abstain for missing/ambiguous data."""
+
+    output_kinds = frozenset({
+        SignalKind.ANSWER.value, SignalKind.UNKNOWN.value, SignalKind.AMBIGUOUS.value,
+        SignalKind.INCONSISTENT.value, SignalKind.ERROR.value, SignalKind.INCOMPLETE.value,
+    })
+
+    cell_id: str
+    output_target: str | None = None
+    initial_persistent_state: tuple = field(init=False, default=())
+    initial_transient_state: tuple = field(init=False, default=())
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cell_id, str) or not self.cell_id:
+            raise ValueError("cell_id must be a non-empty string")
+        if self.output_target is not None and (not isinstance(self.output_target, str) or not self.output_target):
+            raise ValueError("output_target must be a non-empty string or None")
+
+    @property
+    def target(self) -> str:
+        return self.output_target or self.cell_id
+
+    def step(self, packets, transient_state, persistent_state, operation_budget):
+        if any(packet.episode_incomplete or packet.kind == SignalKind.INCOMPLETE.value
+               for packet in packets):
+            return CellResult(
+                (Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),),
+                max(1, len(packets)), transient_state,
+            )
+        requests = [packet for packet in packets if packet.kind == SignalKind.EVALUATE.value]
+        invalid_requests = sum(bool(packet.payload) for packet in requests)
+        prior_records, prior_error, prior_inconsistent = self._unpack_state(transient_state)
+        evidence_records = set(prior_records)
+        has_error = prior_error
+        has_inconsistent = prior_inconsistent
+        invalid_records = 0
+        for packet in packets:
+            if packet.kind == SignalKind.EVIDENCE.value:
+                if not self._has_engine_provenance(packet, IN_CELL_TYPE):
+                    invalid_records += 1
+                    has_error = True
+                    continue
+                try:
+                    evidence_records.update(decode_evidence(packet.payload))
+                except (TypeError, ValueError, IndexError):
+                    invalid_records += 1
+                    has_error = True
+                continue
+            if packet.kind == SignalKind.COMPOSITION.value:
+                evidence_records.add((
+                    _EVIDENCE_KINDS[SignalKind.COMPOSITION.value], packet.payload,
+                    packet.source, packet.source_type, packet.source_tick,
+                    packet.emission_index, packet.provenance, packet.provenance_types,
+                ))
+            elif packet.kind in _EVIDENCE_KINDS:
+                evidence_records.add((
+                    _EVIDENCE_KINDS[packet.kind], packet.payload,
+                    packet.source, packet.source_type, packet.source_tick,
+                    packet.emission_index, packet.provenance, packet.provenance_types,
+                ))
+                if packet.kind in (SignalKind.ERROR.value, SignalKind.NOT_FOUND.value):
+                    has_error = True
+            elif packet.kind in (SignalKind.INCONSISTENT.value, SignalKind.FACT_CONFLICT.value):
+                has_inconsistent = True
+        ordered_records = tuple(sorted(evidence_records, key=repr))
+        record_cost = sum(1 + len(values) + len(lineage) + len(lineage_types)
+                          + sum(len(text.encode("utf-8")) for text in (source, source_type) if text)
+                          + sum(len(text.encode("utf-8")) for text in (*lineage, *lineage_types))
+                          for _, values, source, source_type, _, _, lineage, lineage_types in ordered_records)
+        required = max(1, len(packets) + record_cost + invalid_requests + invalid_records)
+        if required > operation_budget:
+            return CellResult((), max(1, len(packets)), transient_state,
+                              budget_exhausted=True, required_operations=required)
+        outputs = []
+        fact_values: dict[int, set[int]] = {}
+        has_error = has_error or any(
+            kind_code in (_EVIDENCE_KINDS[SignalKind.ERROR.value],
+                          _EVIDENCE_KINDS[SignalKind.NOT_FOUND.value])
+            for kind_code, *_ in ordered_records
+        )
+        for record in ordered_records:
+            kind_code, values = record[:2]
+            if kind_code == _EVIDENCE_KINDS[SignalKind.FACT.value] and len(values) == 2:
+                fact_values.setdefault(values[0], set()).add(values[1])
+            elif kind_code == _EVIDENCE_KINDS[SignalKind.FACT_CONFLICT.value]:
+                has_inconsistent = True
+            elif kind_code == _EVIDENCE_KINDS[SignalKind.INCONSISTENT.value]:
+                has_inconsistent = True
+        if any(len(values) > 1 for values in fact_values.values()):
+            has_inconsistent = True
+
+        if requests:
+            if invalid_requests:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.ERROR.value,
+                                      (SignalErrorCode.MALFORMED_EVALUATION.value,)))
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
+            elif has_inconsistent:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.INCONSISTENT.value))
+            elif has_error or invalid_records:
+                outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
+            else:
+                candidates, untrusted = self._candidates(ordered_records)
+                if untrusted:
+                    outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
+                elif not candidates:
+                    outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
+                elif len(candidates) == 1:
+                    answer = next(iter(candidates))
+                    outputs.append(Packet(self.cell_id, self.target, SignalKind.ANSWER.value,
+                                          (len(answer), *answer)))
+                else:
+                    rows = tuple(sorted(candidates))
+                    payload = (len(rows), *(value for row in rows for value in (len(row), *row)))
+                    outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value,
+                                          payload))
+        operations = max(required, len(outputs))
+        if operations > operation_budget:
+            return CellResult((), max(1, len(packets)), transient_state,
+                              budget_exhausted=True, required_operations=operations)
+        new_state = (ordered_records, has_error, has_inconsistent)
+        return CellResult(tuple(outputs), operations, new_state)
+
+    @staticmethod
+    def _unpack_state(state):
+        if not state:
+            return (), False, False
+        return state
+
+    @staticmethod
+    def _candidates(records):
+        evidence = {
+            (kind_code, values)
+            for kind_code, values, *_ in records
+            if kind_code != _EVIDENCE_KINDS[SignalKind.COMPOSITION.value]
+        }
+        candidates = set()
+        untrusted = False
+        for record in records:
+            kind_code, payload, source, source_type, source_tick, emission_index, lineage, lineage_types = record
+            if kind_code != _EVIDENCE_KINDS[SignalKind.COMPOSITION.value]:
+                continue
+            try:
+                values, premises = decode_composition_proof(payload)
+            except (TypeError, ValueError, IndexError):
+                untrusted = True
+                continue
+            valid_origin = (
+                (source_type == CP_CELL_TYPE and CP_CELL_TYPE in lineage_types)
+                or (source_type == GT_CELL_TYPE and Ev._is_cp_to_gt_relay(lineage_types))
+            ) and (
+                source is not None
+                and source_tick is not None
+                and emission_index is not None
+                and bool(lineage)
+                and lineage[-1] == source
+            )
+            if not valid_origin or not premises or any(premise not in evidence for premise in premises):
+                untrusted = True
+                continue
+            candidates.add(values)
+        return candidates, untrusted
+
+    @staticmethod
+    def _is_cp_to_gt_relay(lineage_types) -> bool:
+        """Trust Cp compositions through Gt-only relay hops, never arbitrary ancestry."""
+        cp_positions = [index for index, value in enumerate(lineage_types)
+                        if value == CP_CELL_TYPE]
+        return bool(cp_positions) and all(
+            value == GT_CELL_TYPE for value in lineage_types[cp_positions[-1] + 1:]
+        )
+
+    @staticmethod
+    def _has_engine_provenance(packet: Packet, expected_type: str | None = None) -> bool:
+        """Require the engine's tick/emission stamps and source lineage marker."""
+        return (
+            packet.source is not None
+            and packet.source_tick is not None
+            and packet.emission_index is not None
+            and packet.source_type is not None
+            and (expected_type is None or packet.source_type == expected_type)
+            and bool(packet.provenance)
+            and packet.provenance[-1] == packet.source
+            and packet.source_type in packet.provenance_types
+        )
+
+    def learn(self, feedback, persistent_state, operation_budget):
+        return CellResult((), max(1, len(feedback)), persistent_state)

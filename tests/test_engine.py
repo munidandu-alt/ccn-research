@@ -18,16 +18,19 @@ class Forward:
         self.initial_persistent_state = None
         self.initial_transient_state = ()
 
-    def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+    def step(self, packets, transient_state, persistent_state, operation_budget):
         output = tuple(
             Packet(self.cell_id, self.target, packet.kind, packet.payload,
                    packet.provenance + (self.cell_id,))
             for packet in packets
         )
         observed = tuple((packet.kind, packet.payload) for packet in packets)
-        return CellResult(output, max(1, len(packets)), transient_state + observed)
+        return CellResult(
+            output, max(1, len(packets)), transient_state + observed,
+            packet_causes=tuple((packet,) for packet in packets),
+        )
 
-    def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+    def learn(self, packets, persistent_state, operation_budget):
         return CellResult((), max(1, len(packets)), persistent_state)
 
 
@@ -53,7 +56,14 @@ def test_packets_are_delivered_on_the_following_tick():
     assert engine.causal_log[0].phase is PacketPhase.ACTIVITY
     assert engine.causal_log[0].received[0].target == "a"
     assert engine.causal_log[0].emitted[0].target == "b"
-    assert engine.causal_log[1].received == engine.causal_log[0].emitted
+    delivered = engine.causal_log[1].received[0]
+    emitted = engine.causal_log[0].emitted[0]
+    assert delivered == Packet(
+        emitted.source, emitted.target, emitted.kind, emitted.payload,
+        emitted.provenance, emitted.phase, emitted.source_tick,
+        emitted.emission_index, episode_incomplete=False,
+        source_type=emitted.source_type, provenance_types=emitted.provenance_types,
+    )
     assert engine.causal_log[1].emitted[0].provenance == ("input", "a", "b")
 
 
@@ -124,7 +134,7 @@ def test_unknown_nodes_in_route_table_are_rejected():
 
 def test_cell_cannot_emit_an_unauthorized_signal_type():
     class BadEmitter(Forward):
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult((Packet("a", "b", "forged"),), 1)
 
     engine = Engine(
@@ -142,7 +152,7 @@ def test_cells_must_declare_lifecycle_and_separated_state_contract():
         initial_persistent_state = None
         initial_transient_state = None
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult()
 
     with pytest.raises(TypeError, match="separate step and learn"):
@@ -163,14 +173,14 @@ def test_internal_mailbox_overflow_drops_newest_deterministically_and_reports_dr
         initial_persistent_state = None
         initial_transient_state = ()
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult(
                 (Packet("a", "b", "x", (1,)), Packet("a", "b", "x", (2,))),
                 2,
                 transient_state,
             )
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     engine = Engine(
@@ -199,10 +209,10 @@ def test_invalid_cell_operation_cost_is_rejected():
         initial_persistent_state = None
         initial_transient_state = ()
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult(operations=operation_budget + 1, state=transient_state)
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     engine = Engine([OverBudget()], [(None, "a", "x")], operation_budget=1)
@@ -213,7 +223,7 @@ def test_invalid_cell_operation_cost_is_rejected():
 
 def test_cell_cannot_underreport_minimum_input_operation_cost():
     class UnderReports(Forward):
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult((), 1, transient_state)
 
     engine = Engine([UnderReports("a", "a")], [(None, "a", "x")], operation_budget=2)
@@ -288,7 +298,7 @@ def test_step_reads_memory_learn_uses_eligibility_and_next_episode_resets_transi
         initial_persistent_state = (7,)
         initial_transient_state = ()
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             # Inference can read persistent memory while changing transient traces only.
             next_state = (
                 transient_state
@@ -297,8 +307,9 @@ def test_step_reads_memory_learn_uses_eligibility_and_next_episode_resets_transi
             )
             return CellResult((), max(1, len(packets)), next_state)
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
-            next_state = persistent_state + (transient_state,) + tuple(packet.payload for packet in packets)
+        def learn(self, packets, persistent_state, operation_budget):
+            eligibility = packets[0].eligibility_state
+            next_state = persistent_state + (eligibility,) + tuple(packet.payload for packet in packets)
             return CellResult((), max(1, len(packets)), next_state)
 
     cell = StatefulCell()
@@ -336,7 +347,7 @@ def test_post_episode_feedback_has_its_own_bounded_tick_phase():
         def __init__(self):
             super().__init__("a", "a")
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     cell = LearningCell()
@@ -370,10 +381,13 @@ def test_activity_cannot_be_submitted_after_episode_end():
 
 def test_same_input_twice_produces_byte_identical_causal_log():
     class ForgingCell(Forward):
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             forged = tuple(Packet("forged", self.target, packet.kind, packet.payload,
                                   ("forged-lineage",), source_tick=999) for packet in packets)
-            return CellResult(forged, max(1, len(packets)), transient_state)
+            return CellResult(
+                forged, max(1, len(packets)), transient_state,
+                packet_causes=tuple((packet,) for packet in packets),
+            )
 
     def execute():
         engine = Engine(
@@ -402,15 +416,15 @@ def test_timeout_with_pending_activity_can_still_deliver_feedback():
             super().__init__("a", "a")
             self.initial_persistent_state = (0,)
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult(
                 (Packet("not-trusted", "a", "activity"),),
                 1,
                 transient_state + ("trace",),
             )
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
-            return CellResult((), 1, persistent_state + (transient_state, "learned"))
+        def learn(self, packets, persistent_state, operation_budget):
+            return CellResult((), 1, persistent_state + (packets[0].eligibility_state, "learned"))
 
     engine = Engine(
         [TraceLearner()],
@@ -427,7 +441,7 @@ def test_timeout_with_pending_activity_can_still_deliver_feedback():
     assert engine.episode_incomplete
     assert engine.pending_messages == 1
     feedback = engine.run_until_quiescent()
-    assert feedback.status is RunStatus.QUIESCENT
+    assert feedback.status is RunStatus.INCOMPLETE
     assert engine.persistent_state("a") == (0, ("trace",), "learned")
     assert engine.causal_log[-1].phase is PacketPhase.FEEDBACK
     assert engine.causal_log[-1].received[0].kind == "reward"
@@ -438,7 +452,7 @@ def test_timeout_with_pending_activity_can_still_deliver_feedback():
 
 def test_feedback_phase_tick_limit_discards_pending_feedback_and_terminates():
     class Learner(Forward):
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     engine = Engine(
@@ -495,11 +509,11 @@ def test_cell_renaming_and_rotation_start_are_rotation_independent():
             self.target = target
             self.payload = payload
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             output = Packet(self.cell_id, self.target, "signal", (self.payload,))
-            return CellResult((output,), 1, transient_state + (episode_incomplete,))
+            return CellResult((output,), 1, transient_state + (packets[0].episode_incomplete,))
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     class Sink:
@@ -509,10 +523,10 @@ def test_cell_renaming_and_rotation_start_are_rotation_independent():
         def __init__(self, cell_id):
             self.cell_id = cell_id
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
-            return CellResult((), 1, transient_state + (episode_incomplete,))
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            return CellResult((), 1, transient_state + (packets[0].episode_incomplete,))
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     def run(ids, rotate):
@@ -542,13 +556,16 @@ def test_cell_renaming_and_rotation_start_are_rotation_independent():
 
 def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
     class ForgingCell(Forward):
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             forged = tuple(
                 Packet("forged-source", self.target, packet.kind, packet.payload,
                        ("forged-lineage",), source_tick=999, emission_index=999)
                 for packet in packets
             )
-            return CellResult(forged, max(1, len(packets)), transient_state)
+            return CellResult(
+                forged, max(1, len(packets)), transient_state,
+                packet_causes=tuple((packet,) for packet in packets),
+            )
 
     engine = Engine(
         [ForgingCell("a", "b"), Forward("b", "b")],
@@ -564,6 +581,45 @@ def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
     assert emitted.provenance == ("external", "a")
 
 
+def test_output_lineage_uses_only_its_declared_cause_packets():
+    class Selective(Forward):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            output = Packet(self.cell_id, self.target, "result")
+            return CellResult((output,), max(1, len(packets)), transient_state,
+                              packet_causes=((packets[1],),))
+
+    engine = Engine(
+        [Selective("select", "sink"), Forward("sink", "sink")],
+        [(None, "select", "input"), ("select", "sink", "result"),
+         ("sink", "sink", "result")],
+    )
+    engine.inject("select", "input", (1,), ("cp",))
+    engine.inject("select", "input", (2,), ("rogue",))
+    engine.tick()
+    emitted = engine.causal_log[0].emitted[0]
+    assert emitted.provenance == ("rogue", "select")
+
+
+def test_output_cannot_claim_a_packet_the_cell_never_received():
+    class ForgedCause(Forward):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            fake = Packet("cp", self.target, "input", (99,), ("cp",),
+                          source_tick=1, emission_index=0, source_type="ccn.primitives.cp.Cp",
+                          provenance_types=("ccn.primitives.cp.Cp",))
+            output = Packet(self.cell_id, self.target, "result")
+            return CellResult((output,), max(1, len(packets)), transient_state,
+                              packet_causes=((fake,),))
+
+    engine = Engine(
+        [ForgedCause("cell", "sink"), Forward("sink", "sink")],
+        [(None, "cell", "trigger"), ("cell", "sink", "result"),
+         ("sink", "sink", "result")],
+    )
+    engine.inject("cell", "trigger")
+    with pytest.raises(ValueError, match="cites a packet it never received"):
+        engine.tick()
+
+
 def test_swapping_sender_ids_flips_overflow_survivor_by_id_tiebreak():
     class Sender:
         cell_id = ""
@@ -574,10 +630,10 @@ def test_swapping_sender_ids_flips_overflow_survivor_by_id_tiebreak():
             self.cell_id = cell_id
             self.payload = payload
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult((Packet(self.cell_id, "sink", "signal", (self.payload,)),), 1, transient_state)
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     class Sink:
@@ -585,10 +641,10 @@ def test_swapping_sender_ids_flips_overflow_survivor_by_id_tiebreak():
         initial_persistent_state = None
         initial_transient_state = ()
 
-        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
             return CellResult((), 1, transient_state)
 
-        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+        def learn(self, packets, persistent_state, operation_budget):
             return CellResult(state=persistent_state)
 
     def surviving_payloads(senders):
