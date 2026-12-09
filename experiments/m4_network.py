@@ -1,0 +1,284 @@
+"""M4 CCN-µ benchmark adapter and four-lane engine graph.
+
+This harness gives Store only presented observations. It passes a retrieved
+fact to Cp with an explicit one-premise identity grammar; it does not infer
+missing table entries or apply an algebraic prior.
+"""
+from dataclasses import dataclass, field
+from time import perf_counter
+
+from ccn.engine import CellResult, Engine, Packet, RunStatus
+from ccn.primitives import Cp, En, Ev, Gt, In, Mx, Rg, St
+from ccn.primitives.signals import (
+    Candidate, ComposeRequest, MatchRequest, Pattern, SignalKind, Variable,
+    encode_compose_request, encode_gate_request, encode_match_request,
+)
+from ccn.types import PairPrediction, PredictionStatus as S
+
+
+@dataclass(frozen=True, slots=True)
+class _ResultSink:
+    cell_id: str = "m4-result"
+    initial_persistent_state: tuple = field(init=False, default=())
+    initial_transient_state: tuple = field(init=False, default=())
+
+    def step(self, packets, transient_state, persistent_state, operation_budget):
+        records = tuple((p.kind, p.payload, p.source, p.source_tick) for p in packets)
+        return CellResult((), max(1, len(packets)), transient_state + records)
+
+    def learn(self, feedback, persistent_state, operation_budget):
+        return CellResult((), max(1, len(feedback)), persistent_state)
+
+
+class CCNMicroBenchmark:
+    """Run observation-backed pair lookups through the M2.1 engine."""
+
+    def __init__(self, *, operation_budget=20_000, mailbox_capacity=256,
+                 max_ticks=64, store_capacity=256):
+        if operation_budget < 1 or mailbox_capacity < 1 or max_ticks < 1:
+            raise ValueError("Engine limits must be positive")
+        self.operation_budget = operation_budget
+        self.mailbox_capacity = mailbox_capacity
+        self.max_ticks = max_ticks
+        self.store_capacity = store_capacity
+        self.engine = None
+        self.observations = ()
+        self.operations = 0
+        self.ticks = 0
+        self.messages = 0
+        self.drops = 0
+        self.total_operations = 0
+        self.train_ms = 0.0
+        self.evaluation_ms = 0.0
+        self._build_engine()
+
+    @staticmethod
+    def _lane_for_store(store_index):
+        return store_index // 2
+
+    @staticmethod
+    def _composer_for_store(store_index):
+        lane = store_index // 2
+        return store_index if lane < 2 else (4 if lane == 2 else 5)
+
+    def _build_engine(self):
+        cells = []
+        routes = set()
+        def add(cell):
+            cells.append(cell)
+            target = getattr(cell, "target", cell.cell_id)
+            for kind in getattr(cell, "output_kinds", ()):
+                routes.add((cell.cell_id, target, kind))
+
+        add(En("en0", "in0")); add(En("en1", "in1"))
+        for lane in range(4):
+            add(Mx(f"mx{lane}", f"in{lane}"))
+        for i in range(8):
+            composer = f"cp{self._composer_for_store(i)}"
+            add(St(f"st{i}", composer, capacity=self.store_capacity))
+        composer_targets = ("gt0", "gt0", "gt1", "gt1", "gt2", "in3")
+        for i, target in enumerate(composer_targets):
+            add(Cp(f"cp{i}", target))
+        for lane in range(4):
+            add(In(f"in{lane}", f"ev{lane}"))
+            add(Ev(f"ev{lane}", "m4-result"))
+        for lane in range(3):
+            add(Gt(f"gt{lane}", f"in{lane}"))
+        add(Rg("rg0", bounds=((0, 1, 20_000),), initial_levels=((0, 20_000),)))
+        add(_ResultSink())
+
+        # Ingress: training facts/promotions, lookups, matcher candidates,
+        # gate allowlists, raw symbols, and evaluator triggers.
+        for i in range(8):
+            routes.update({(None, f"st{i}", SignalKind.FACT.value),
+                           (None, f"st{i}", SignalKind.FACT_PROMOTION.value),
+                           (None, f"st{i}", SignalKind.FACT_QUERY.value)})
+        for i in range(6):
+            routes.add((None, f"cp{i}", SignalKind.COMPOSE_REQUEST.value))
+        for lane in range(4):
+            routes.add((None, f"mx{lane}", SignalKind.MATCH_REQUEST.value))
+            routes.add((None, f"ev{lane}", SignalKind.EVALUATE.value))
+        for lane in range(3):
+            routes.add((None, f"gt{lane}", SignalKind.GATE_REQUEST.value))
+        for i in range(2):
+            routes.add((None, f"en{i}", SignalKind.RAW_ENTITY.value))
+        routes.update({(None, "rg0", SignalKind.REGULATE_REQUEST.value),
+                       (None, "rg0", SignalKind.REGULATE_LEARNING.value)})
+
+        # Store shards route to one composer per lane. Lane 0/1 have two
+        # composers; lane 2/3 use one each.
+        for i in range(8):
+            composer = f"cp{self._composer_for_store(i)}"
+            for kind in (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
+                         SignalKind.STORE_FULL.value, SignalKind.NOT_FOUND.value,
+                         SignalKind.INCOMPLETE.value):
+                routes.add((f"st{i}", composer, kind))
+        # Mx and En feed their lane integrators.
+        for lane in range(4):
+            for kind in (SignalKind.MATCH.value, SignalKind.ERROR.value,
+                         SignalKind.INCOMPLETE.value):
+                routes.add((f"mx{lane}", f"in{lane}", kind))
+        for i in range(2):
+            for kind in (SignalKind.SYMBOL.value, SignalKind.ERROR.value,
+                         SignalKind.INCOMPLETE.value):
+                routes.add((f"en{i}", f"in{i}", kind))
+        # The three gates explicitly allow evidence/uncertainty kinds; all
+        # declared Gt outputs have their typed route to In.
+        gate_kinds = (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
+                      SignalKind.COMPOSITION.value, SignalKind.ERROR.value,
+                      SignalKind.NOT_FOUND.value, SignalKind.INCOMPLETE.value,
+                      SignalKind.INCONSISTENT.value)
+        for lane in range(3):
+            gate = f"gt{lane}"
+            for kind in gate_kinds:
+                routes.add((None, gate, SignalKind.GATE_REQUEST.value))
+            for kind in getattr(next(cell for cell in cells if cell.cell_id == gate), "output_kinds"):
+                routes.add((gate, f"in{lane}", kind))
+        # Every composer has declared output routes, even when its target is a
+        # gate; gates forward through their lane's In cell.
+        # Ev outputs share a read-only sink for metric extraction.
+        for lane in range(4):
+            ev = f"ev{lane}"
+            for kind in getattr(next(cell for cell in cells if cell.cell_id == ev), "output_kinds"):
+                routes.add((ev, "m4-result", kind))
+
+        self.engine = Engine(cells, routes, operation_budget=self.operation_budget,
+                             mailbox_capacity=self.mailbox_capacity, max_ticks=self.max_ticks,
+                             provenance_capacity=200_000)
+
+    def _drive(self):
+        operations = messages = ticks = 0
+        while self.engine.pending_messages and ticks < self.max_ticks:
+            result = self.engine.tick()
+            ticks += 1
+            operations += result.operations
+            messages += result.messages_processed + result.messages_emitted + result.messages_dropped
+        if self.engine.pending_messages:
+            result = self.engine.run_until_quiescent(max_ticks=0)
+        else:
+            result = self.engine.run_until_quiescent()
+        return result, operations, messages, ticks
+
+    def fit(self, observations):
+        started = perf_counter()
+        self.observations = tuple((a, b, c) for a, b, c in observations)
+        for a, b, c in self.observations:
+            key = a * 8 + b
+            shard = key % 8
+            self.engine.inject(f"st{shard}", SignalKind.FACT.value, (key, c))
+        train_run, train_ops, train_packets, train_ticks = self._drive()
+        if train_run.status not in (RunStatus.QUIESCENT,):
+            raise RuntimeError(f"M4 training episode did not quiesce: {train_run}")
+        promotions = [Packet(None, f"st{(a * 8 + b) % 8}",
+                             SignalKind.FACT_PROMOTION.value, (a * 8 + b, c))
+                      for a, b, c in self.observations]
+        self.engine.end_episode(promotions)
+        feedback_run, feedback_ops, feedback_packets, feedback_ticks = self._drive()
+        if feedback_run.status not in (RunStatus.QUIESCENT,):
+            raise RuntimeError(f"M4 training feedback did not quiesce: {feedback_run}")
+        self.engine.begin_episode()
+        self.train_ms = (perf_counter() - started) * 1000
+        self.train_operations = train_ops + feedback_ops
+        self.train_packets = train_packets + feedback_packets
+        self.train_ticks = train_ticks + feedback_ticks
+        self.total_operations = 0
+        self.ticks = self.messages = self.drops = 0
+
+    def predict_pair(self, a, b):
+        started = perf_counter()
+        key = a * 8 + b
+        lane = (key % 8) // 2
+        store = key % 8
+        composer = self._composer_for_store(store)
+        gate_id = lane if lane < 3 else None
+        engine = self.engine
+        if not engine.episode_active:
+            engine.begin_episode()
+        drops_before = engine.dropped_messages
+        engine.inject(f"st{store}", SignalKind.FACT_QUERY.value, (key,))
+        if lane < 2:
+            engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (a,))
+            engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (b,))
+        candidates = tuple(sorted(set((x, y, value)
+                                      for x, y, value in self.observations)))
+        request = MatchRequest(Pattern(0, (a, b, Variable(0))),
+                               tuple(Candidate(index, row) for index, row in enumerate(candidates)))
+        engine.inject(f"mx{lane}", SignalKind.MATCH_REQUEST.value,
+                      encode_match_request(request))
+        if gate_id is not None:
+            for gate_index, kind in enumerate((SignalKind.FACT.value,
+                                                SignalKind.FACT_CONFLICT.value,
+                                                SignalKind.COMPOSITION.value,
+                                                SignalKind.ERROR.value,
+                                                SignalKind.NOT_FOUND.value,
+                                                SignalKind.INCOMPLETE.value,
+                                                SignalKind.INCONSISTENT.value)):
+                engine.inject(f"gt{gate_id}", SignalKind.GATE_REQUEST.value,
+                              encode_gate_request(gate_index, kind))
+        log_start = len(engine.causal_log)
+        activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        retrieved = sorted({packet.payload for record in engine.causal_log[log_start:]
+                            for packet in record.emitted
+                            if packet.kind == SignalKind.FACT.value
+                            and packet.source == f"st{store}"
+                            and len(packet.payload) == 2
+                            and packet.payload[0] == key})
+        compose_ops = compose_packets = compose_ticks = 0
+        compose_status = RunStatus.QUIESCENT
+        for fact_key, value in retrieved:
+            request = ComposeRequest((Variable(0),), ((0, value),),
+                                     ((3, (fact_key, value)),))
+            engine.inject(f"cp{composer}", SignalKind.COMPOSE_REQUEST.value,
+                          encode_compose_request(request))
+        if retrieved:
+            compose_status, compose_ops, compose_packets, compose_ticks = self._drive()
+        engine.inject(f"ev{lane}", SignalKind.EVALUATE.value)
+        evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
+        sink = engine.transient_state("m4-result")
+        outcome = next((record for record in reversed(sink)
+                        if record[2] == f"ev{lane}"), None)
+        if outcome is None:
+            status = S.UNKNOWN
+            value = None
+        else:
+            kind, payload = outcome[0], outcome[1]
+            status = {
+                SignalKind.ANSWER.value: S.ANSWER,
+                SignalKind.UNKNOWN.value: S.UNKNOWN,
+                SignalKind.AMBIGUOUS.value: S.AMBIGUOUS,
+                SignalKind.INCONSISTENT.value: S.INCONSISTENT,
+                SignalKind.ERROR.value: S.UNKNOWN,
+                SignalKind.INCOMPLETE.value: S.UNKNOWN,
+            }.get(kind, S.UNKNOWN)
+            value = payload[1] if status is S.ANSWER and len(payload) == 2 else None
+        episode_incomplete = engine.episode_incomplete
+        query_operations = activity_ops + compose_ops + eval_ops
+        query_ticks = activity_ticks + compose_ticks + eval_ticks
+        query_messages = activity_packets + compose_packets + eval_packets
+        query_drops = engine.dropped_messages - drops_before
+        self.operations = query_operations
+        self.total_operations += query_operations
+        self.ticks += query_ticks
+        self.messages += query_messages
+        self.drops += query_drops
+        self.evaluation_ms += (perf_counter() - started) * 1000
+        engine.end_episode()
+        engine.run_until_quiescent()
+        engine.begin_episode()
+        if any(result.status is RunStatus.BUDGET_EXHAUSTED
+               for result in (activity, compose_status, evaluation)):
+            return PairPrediction(None, 0.0, S.BUDGET_EXHAUSTED)
+        if activity.incomplete or evaluation.incomplete or episode_incomplete:
+            return PairPrediction(None, 0.0, S.UNKNOWN)
+        return PairPrediction(value, 1.0 if value is not None else 0.0, status)
+
+    def memory_bytes(self):
+        count = sum(len(self.engine.persistent_state(f"st{i}")) for i in range(8))
+        return count * 16
+
+    def optimizer_memory_bytes(self):
+        return 0
+
+    def extra_bytes(self):
+        return 0
+
