@@ -20,13 +20,15 @@ def test_gt_opens_only_the_explicitly_allowed_kind(probe):
     engine.inject("gt", SignalKind.FACT.value, (1, 12))
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     observed = engine.transient_state("probe")
-    assert any(p[2] == SignalKind.GATE_OPEN.value and p[3] == (7, 1, 1, 12)
+    assert any(p[2] == SignalKind.RAW_ENTITY.value and p[3] == (12,)
+               for p in observed)
+    assert any(p[2] == SignalKind.GATE_OPEN.value and p[3] == (7, 1)
                for p in observed)
     assert any(p[2] == SignalKind.GATE_CLOSED.value and p[3] == (7, 5)
                for p in observed)
 
 
-def test_gt_rule_is_episode_local_and_absence_closes_packet(probe):
+def test_gt_rule_is_episode_local_and_absent_rule_holds_data(probe):
     gate = Gt("gt", "probe")
     engine = primitive_engine(
         [gate, probe],
@@ -43,8 +45,69 @@ def test_gt_rule_is_episode_local_and_absence_closes_packet(probe):
     engine.begin_episode()
     engine.inject("gt", SignalKind.RAW_ENTITY.value, (4,))
     engine.run_until_quiescent()
-    assert engine.transient_state("gt") == ()
-    assert engine.transient_state("probe")[-1][2] == SignalKind.GATE_CLOSED.value
+    assert engine.transient_state("gt")[1] == ((SignalKind.RAW_ENTITY.value, (4,)),)
+    assert engine.transient_state("probe") == ()
+
+
+def test_gt_rechecks_data_when_rule_arrives_later(probe):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine(
+        [gate, probe],
+        [(None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "gt", SignalKind.FACT.value)],
+    )
+    engine.inject("gt", SignalKind.FACT.value, (3, 4))
+    engine.run_until_quiescent()
+    assert engine.transient_state("probe") == ()
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(5, SignalKind.FACT.value))
+    engine.run_until_quiescent()
+    observed = engine.transient_state("probe")
+    assert [packet[2] for packet in observed] == [
+        SignalKind.FACT.value, SignalKind.GATE_OPEN.value,
+    ]
+    assert observed[0][3] == (3, 4)
+    assert observed[1][3] == (5, 5)
+
+
+def test_gt_combines_multiple_rules_into_one_decision_per_packet(probe):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine(
+        [gate, probe],
+        [(None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "gt", SignalKind.FACT.value),
+         (None, "gt", SignalKind.COMPOSITION.value)],
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(1, SignalKind.FACT.value))
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(2, SignalKind.COMPOSITION.value))
+    engine.inject("gt", SignalKind.FACT.value, (3, 4))
+    engine.inject("gt", SignalKind.COMPOSITION.value, (1, 42))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    observed = engine.transient_state("probe")
+    decisions = [packet for packet in observed
+                 if packet[2] in {SignalKind.GATE_OPEN.value, SignalKind.GATE_CLOSED.value}]
+    assert len(decisions) == 2
+    assert [packet[2] for packet in decisions] == [
+        SignalKind.GATE_OPEN.value, SignalKind.GATE_OPEN.value,
+    ]
+    assert [packet[3] for packet in decisions] == [(1, 5), (2, 15)]
+    assert sum(packet[2] == SignalKind.FACT.value for packet in observed) == 1
+
+
+@pytest.mark.parametrize("kind", [
+    SignalKind.ERROR.value, SignalKind.NOT_FOUND.value,
+    SignalKind.INCONSISTENT.value, SignalKind.INCOMPLETE.value,
+])
+def test_gt_passes_uncertainty_signals_through_unchanged(probe, kind):
+    gate = Gt("gt", "probe")
+    engine = primitive_engine([gate, probe], [(None, "gt", kind)])
+    engine.inject("gt", kind, (7, 9))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    forwarded = next(packet for packet in engine.transient_state("probe")
+                     if packet[2] == kind)
+    assert forwarded[3] == (7, 9)
 
 
 def test_gt_malformed_request_is_reported(probe):

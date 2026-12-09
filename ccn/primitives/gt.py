@@ -7,14 +7,24 @@ from .signals import (
 )
 
 
+_UNCERTAINTY_KINDS = frozenset({
+    SignalKind.ERROR.value, SignalKind.NOT_FOUND.value,
+    SignalKind.INCONSISTENT.value, SignalKind.INCOMPLETE.value,
+})
+
+
 @dataclass(frozen=True, slots=True)
 class Gt:
-    """Pass packets of configured kinds; report every closed packet explicitly."""
+    """Pass allowed packets unchanged and report one decision per packet.
 
-    output_kinds = frozenset({
-        SignalKind.GATE_OPEN.value, SignalKind.GATE_CLOSED.value,
-        SignalKind.ERROR.value, SignalKind.INCOMPLETE.value,
-    })
+    When several rules are active, a packet is open if any rule allows its
+    kind. The lowest matching gate ID is reported as the decision source.
+    Packets received before the first rule are held in transient state.
+    """
+
+    output_kinds = frozenset(
+        kind.value for kind in SignalKind if kind is not SignalKind.GATE_REQUEST
+    )
 
     cell_id: str
     output_target: str | None = None
@@ -32,25 +42,40 @@ class Gt:
         return self.output_target or self.cell_id
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
-        if any(packet.episode_incomplete or packet.kind == SignalKind.INCOMPLETE.value
-               for packet in packets):
-            return CellResult((Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),),
-                              max(1, len(packets)), transient_state)
-
-        rules = dict(transient_state)
-        decoded = []
+        rules_state, pending_state = transient_state or ((), ())
+        rules = dict(rules_state)
+        requests = []
         malformed = 0
         for packet in packets:
             if packet.kind != SignalKind.GATE_REQUEST.value:
                 continue
             try:
-                gate_id, allowed_kind = decode_gate_request(packet.payload)
-                decoded.append((gate_id, _SIGNAL_KIND_CODES[allowed_kind]))
+                requests.append(decode_gate_request(packet.payload))
             except (TypeError, ValueError, IndexError):
                 malformed += 1
-        rules.update(decoded)
+        rules.update((gate_id, _SIGNAL_KIND_CODES[kind]) for gate_id, kind in requests)
+
         data = [packet for packet in packets if packet.kind != SignalKind.GATE_REQUEST.value]
-        required = max(1, len(packets) + len(rules) * len(data) + malformed)
+        uncertainty = [packet for packet in data if packet.kind in _UNCERTAINTY_KINDS]
+        incomplete_delivery = any(packet.episode_incomplete for packet in data)
+        if incomplete_delivery:
+            forwarded = tuple(
+                Packet(self.cell_id, self.target, packet.kind, packet.payload)
+                for packet in uncertainty
+            )
+            outputs = forwarded + (Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),)
+            operations = max(1, len(packets))
+            if operations > operation_budget:
+                return CellResult((), max(1, len(packets)), transient_state,
+                                  budget_exhausted=True, required_operations=operations)
+            return CellResult(outputs, max(operations, len(outputs)),
+                              (tuple(sorted(rules.items())), tuple(pending_state)))
+
+        pending = list(pending_state)
+        pending.extend((packet.kind, packet.payload) for packet in data
+                       if packet.kind not in _UNCERTAINTY_KINDS)
+        active_rules = tuple(sorted(rules.items()))
+        required = max(1, len(packets) + len(pending) * max(1, len(active_rules)) + malformed)
         if required > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=required)
@@ -58,24 +83,35 @@ class Gt:
         outputs = [Packet(self.cell_id, self.target, SignalKind.ERROR.value,
                           (SignalErrorCode.MALFORMED_GATE_REQUEST.value,))
                    for _ in range(malformed)]
-        active_rules = sorted(rules.items()) or [(0, -1)]
-        for packet in data:
-            kind_code = _SIGNAL_KIND_CODES.get(packet.kind, 0)
-            for gate_id, allowed_code in active_rules:
-                if kind_code == allowed_code:
-                    outputs.append(Packet(
-                        self.cell_id, self.target, SignalKind.GATE_OPEN.value,
-                        (gate_id, kind_code, len(packet.payload), *packet.payload),
-                    ))
+        # Uncertainty bypasses gating so downstream cells can distinguish it
+        # from an ordinary packet denied by an allowlist.
+        for packet in uncertainty:
+            outputs.append(Packet(self.cell_id, self.target, packet.kind, packet.payload))
+            outputs.append(Packet(self.cell_id, self.target, SignalKind.GATE_OPEN.value,
+                                  (0, _SIGNAL_KIND_CODES[packet.kind])))
+
+        if not active_rules:
+            new_pending = tuple(pending)
+        else:
+            new_pending = ()
+            # One decision per packet. Any matching rule opens; the lowest
+            # matching gate ID gives the deterministic report label.
+            for kind, payload in pending:
+                kind_code = _SIGNAL_KIND_CODES.get(kind, 0)
+                matches = [gate_id for gate_id, allowed in active_rules if allowed == kind_code]
+                if matches:
+                    outputs.append(Packet(self.cell_id, self.target, kind, payload))
+                    outputs.append(Packet(self.cell_id, self.target, SignalKind.GATE_OPEN.value,
+                                          (matches[0], kind_code)))
                 else:
-                    outputs.append(Packet(
-                        self.cell_id, self.target, SignalKind.GATE_CLOSED.value,
-                        (gate_id, kind_code),
-                    ))
+                    outputs.append(Packet(self.cell_id, self.target, SignalKind.GATE_CLOSED.value,
+                                          (active_rules[0][0], kind_code)))
+
         if len(outputs) > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=len(outputs))
-        return CellResult(tuple(outputs), max(required, len(outputs)), tuple(sorted(rules.items())))
+        return CellResult(tuple(outputs), max(required, len(outputs)),
+                          (active_rules, new_pending))
 
     def learn(self, feedback, persistent_state, operation_budget):
         return CellResult((), max(1, len(feedback)), persistent_state)

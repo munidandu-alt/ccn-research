@@ -13,7 +13,7 @@ def test_rg_moves_toward_target_by_at_most_requested_step(probe):
     )
     engine.inject("rg", SignalKind.REGULATE_REQUEST.value, (1, 9, 3))
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.persistent_state("rg") == ((1, 2),)
+    assert engine.persistent_state("rg") == (((1, 2),), ())
     assert engine.transient_state("rg") == ((1, 5),)
     assert engine.transient_state("probe")[0][3] == (1, 5)
 
@@ -37,14 +37,27 @@ def test_rg_persistent_level_changes_only_through_learning_feedback(probe):
     )
     engine.inject("rg", SignalKind.REGULATE_REQUEST.value, (1, 9, 2))
     engine.run_until_quiescent()
-    assert engine.persistent_state("rg") == ((1, 2),)
+    assert engine.persistent_state("rg") == (((1, 2),), ())
     engine.end_episode([Packet(None, "rg", SignalKind.REGULATE_LEARNING.value, (1, 7))])
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.persistent_state("rg") == ((1, 7),)
+    assert engine.persistent_state("rg") == (((1, 7),), ())
     engine.begin_episode()
     engine.inject("rg", SignalKind.REGULATE_REQUEST.value, (1, 9, 1))
     engine.run_until_quiescent()
     assert engine.transient_state("probe")[-1][3] == (1, 8)
+
+
+def test_rg_records_malformed_learning_feedback_without_emitting(probe):
+    regulator = Rg("rg", ((1, 0, 10),), ((1, 2),), "probe")
+    engine = primitive_engine(
+        [regulator, probe], [(None, "rg", SignalKind.REGULATE_LEARNING.value)],
+    )
+    engine.end_episode([Packet(None, "rg", SignalKind.REGULATE_LEARNING.value, (1, 99))])
+    result = engine.run_until_quiescent()
+    assert result.status is RunStatus.QUIESCENT
+    assert result.pending_messages == 0
+    assert engine.persistent_state("rg") == (((1, 2),), ((1, 99),))
+    assert engine.transient_state("probe") == ()
 
 
 def test_rg_malformed_and_unknown_requests_emit_error(probe):

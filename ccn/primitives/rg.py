@@ -42,7 +42,7 @@ class Rg:
                or not bounds_by_id[resource][0] <= level <= bounds_by_id[resource][1]
                for resource, level in levels.items()):
             raise ValueError("initial levels must be within their declared resource bounds")
-        initial = tuple(sorted(levels.items()))
+        initial = (tuple(sorted(levels.items())), ())
         object.__setattr__(self, "bounds", normalized_bounds)
         object.__setattr__(self, "initial_persistent_state", initial)
 
@@ -57,7 +57,8 @@ class Rg:
                               max(1, len(packets)), transient_state)
 
         bounds = {resource: (lower, upper) for resource, lower, upper in self.bounds}
-        levels = dict(persistent_state)
+        persistent_levels, _invalid_feedback = persistent_state
+        levels = dict(persistent_levels)
         levels.update(dict(transient_state))
         requests = []
         malformed = 0
@@ -101,8 +102,10 @@ class Rg:
         if any(packet.episode_incomplete for packet in feedback):
             return CellResult((), max(1, len(feedback)), persistent_state)
         bounds = {resource: (lower, upper) for resource, lower, upper in self.bounds}
-        levels = dict(persistent_state)
+        persistent_levels, invalid_feedback = persistent_state
+        levels = dict(persistent_levels)
         malformed = 0
+        invalid_records = list(invalid_feedback)
         for packet in feedback:
             if packet.kind != SignalKind.REGULATE_LEARNING.value:
                 continue
@@ -110,17 +113,17 @@ class Rg:
             if len(payload) != 2 or any(not isinstance(value, int) or isinstance(value, bool)
                                          or value < 0 for value in payload):
                 malformed += 1
+                invalid_records.append(payload)
                 continue
             resource, value = payload
             if resource not in bounds or not bounds[resource][0] <= value <= bounds[resource][1]:
                 malformed += 1
+                invalid_records.append(payload)
                 continue
             levels[resource] = value
         required = max(1, len(feedback) + malformed)
         if required > operation_budget:
             return CellResult((), max(1, len(feedback)), persistent_state,
                               budget_exhausted=True, required_operations=required)
-        outputs = tuple(Packet(self.cell_id, self.target, SignalKind.ERROR.value,
-                              (SignalErrorCode.MALFORMED_REGULATION.value,))
-                        for _ in range(malformed))
-        return CellResult(outputs, max(required, len(outputs)), tuple(sorted(levels.items())))
+        return CellResult((), required,
+                          (tuple(sorted(levels.items())), tuple(invalid_records)))

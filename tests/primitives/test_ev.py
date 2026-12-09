@@ -3,10 +3,11 @@ import pytest
 from ccn.engine import CellResult, Engine, Packet, RunStatus
 from ccn.primitives.cp import Cp
 from ccn.primitives.ev import Ev
+from ccn.primitives.gt import Gt
 from ccn.primitives.integrate import In
 from ccn.primitives.signals import (
     ComposeRequest, SignalKind, Variable, encode_compose_request,
-    encode_composition_proof, encode_evidence,
+    encode_composition_proof, encode_evidence, encode_gate_request,
 )
 from conftest import OverflowSource, assert_no_world_generator_access, primitive_engine
 
@@ -49,6 +50,31 @@ def test_full_cp_in_ev_chain_produces_answer(probe):
     engine = _chain(probe)
     _supply_rule(engine, 1, 42)
     _run_to_evidence_delivery(engine)
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    answer = engine.transient_state("probe")[0]
+    assert answer[2] == SignalKind.ANSWER.value
+    assert answer[3] == (1, 42)
+
+
+def test_full_cp_gt_in_ev_chain_preserves_answer_and_cp_lineage(probe):
+    composer = Cp("cp", "gt")
+    gate = Gt("gt", "in")
+    integrator = In("in", "ev")
+    evaluator = Ev("ev", "probe")
+    engine = primitive_engine(
+        [composer, gate, integrator, evaluator, probe],
+        [(None, "cp", SignalKind.FACT.value),
+         (None, "cp", SignalKind.COMPOSE_REQUEST.value),
+         (None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "ev", SignalKind.EVALUATE.value)],
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(1, SignalKind.FACT.value))
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(2, SignalKind.COMPOSITION.value))
+    _supply_rule(engine, 1, 42)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     engine.inject("ev", SignalKind.EVALUATE.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
     answer = engine.transient_state("probe")[0]

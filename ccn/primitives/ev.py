@@ -8,6 +8,7 @@ from .signals import (
 )
 
 CP_CELL_TYPE = "ccn.primitives.cp.Cp"
+GT_CELL_TYPE = "ccn.primitives.gt.Gt"
 IN_CELL_TYPE = "ccn.primitives.integrate.In"
 
 
@@ -160,13 +161,14 @@ class Ev:
                 untrusted = True
                 continue
             valid_origin = (
-                source_type == CP_CELL_TYPE
+                source_type in {CP_CELL_TYPE, GT_CELL_TYPE}
                 and CP_CELL_TYPE in lineage_types
                 and source is not None
                 and source_tick is not None
                 and emission_index is not None
                 and bool(lineage)
                 and lineage[-1] == source
+                and source_type in lineage_types
             )
             if not valid_origin or not premises or any(premise not in evidence for premise in premises):
                 untrusted = True
