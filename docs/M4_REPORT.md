@@ -110,6 +110,9 @@ scores are therefore not a property of CCN-µ's cell network. When the query
 graph has no path, the CCN adapter reports UNKNOWN; with multiple paths it
 reports AMBIGUOUS.
 
+With multiple query paths, CCN-µ returns AMBIGUOUS, while `infer()` answers if
+all paths agree; M1 data contains no multi-path queries.
+
 ### Relation-chain accuracy
 
 | Chain length | Frequency | Neural-32 | Constraint-no-law | Constraint-majority | CCN-µ |
