@@ -10,12 +10,19 @@ def infer(query,predict_pair,operation_budget=4096,max_depth=8):
     operations = 0
     stack = [(query.subject,frozenset({query.subject}),())]
     paths = []
+    truncated = False
     while stack:
         node,seen,path = stack.pop()
         if node == query.object and path:
             paths.append(path)
             continue
         if len(path) >= max_depth:
+            for _,r in adjacency[node]:
+                if operations >= operation_budget:
+                    return Prediction(None,0.,S.BUDGET_EXHAUSTED,operations)
+                operations += 1
+                if r.object not in seen:
+                    truncated = True
             continue
         for i,r in adjacency[node]:
             if operations >= operation_budget:
@@ -23,6 +30,8 @@ def infer(query,predict_pair,operation_budget=4096,max_depth=8):
             operations += 1
             if r.object not in seen:
                 stack.append((r.object,seen|{r.object},path+(i,)))
+    if truncated:
+        return Prediction(None,0.,S.BUDGET_EXHAUSTED,operations)
     answers = {}
     unknown = ambiguous = False
     for path in paths:
