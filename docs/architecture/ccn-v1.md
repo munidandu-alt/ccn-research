@@ -6,6 +6,10 @@ Sparse directed typed packets, synchronous double-buffered ticks, bounded operat
 
 Rule acquisition initially uses supplied binary composition grammar, not arbitrary program induction. Compose requires bounded variable binding and substitution. Orthogonality and novelty remain unproven.
 
+## M2.1 runtime hardening
+
+Cells are stateless processors and keep no mutable runtime data on their instances. The engine owns immutable transient and persistent snapshots. `step` may read both and updates only transient state; `learn` receives the retained transient eligibility state plus persistent state and updates only persistent state. The engine exposes `episode_incomplete` in cell context and run results. It becomes true after any dropped packet or tick timeout and remains true through feedback; Evaluate cells must not emit a clean `ANSWER` while it is true. The flag resets when the next episode begins. An activity tick timeout discards and counts remaining activity packets so post-episode feedback can still be delivered. A feedback tick timeout also discards and counts its remaining queue and terminates cleanly. Mailbox overflow rejects external submissions; for generated or budget-deferred traffic the engine deterministically drops newest packets, records the drops, and continues. The engine stamps emitted packet source and source tick and derives lineage from received packets.
+
 ## M5 rule discovery
 
 M3 primitives apply and evaluate supplied rules; they do not discover mathematical laws. Rule discovery belongs to an M5 hypothesis tissue built from Compose (Cp), Evaluate (Ev), and Store (St): it will propose bounded structural hypotheses such as associativity, test them against evidence, reject contradicted hypotheses, and retain accepted ones through post-episode feedback. Hypothesis generation and law selection are out of scope until M5.
