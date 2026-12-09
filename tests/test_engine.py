@@ -485,7 +485,7 @@ def test_mailbox_overflow_during_budget_deferral_drops_newest_without_retry_loop
     assert engine.causal_log[0].dropped[0].payload == (1,)
 
 
-def test_renaming_cells_and_rotating_schedule_preserves_winner_and_tick_flags():
+def test_cell_renaming_and_rotation_start_are_rotation_independent():
     class Sender:
         initial_persistent_state = None
         initial_transient_state = ()
@@ -562,3 +562,44 @@ def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
     assert emitted.source_tick == 1
     assert emitted.emission_index == 0
     assert emitted.provenance == ("external", "a")
+
+
+def test_swapping_sender_ids_flips_overflow_survivor_by_id_tiebreak():
+    class Sender:
+        cell_id = ""
+        initial_persistent_state = None
+        initial_transient_state = ()
+
+        def __init__(self, cell_id, payload):
+            self.cell_id = cell_id
+            self.payload = payload
+
+        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+            return CellResult((Packet(self.cell_id, "sink", "signal", (self.payload,)),), 1, transient_state)
+
+        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+            return CellResult(state=persistent_state)
+
+    class Sink:
+        cell_id = "sink"
+        initial_persistent_state = None
+        initial_transient_state = ()
+
+        def step(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+            return CellResult((), 1, transient_state)
+
+        def learn(self, packets, transient_state, persistent_state, operation_budget, episode_incomplete):
+            return CellResult(state=persistent_state)
+
+    def surviving_payloads(senders):
+        cells = [Sender(cell_id, payload) for cell_id, payload in senders]
+        routes = [(None, cell_id, "start") for cell_id, _ in senders]
+        routes.extend((cell_id, "sink", "signal") for cell_id, _ in senders)
+        engine = Engine([*cells, Sink()], routes, mailbox_capacity=1)
+        for cell_id, _ in senders:
+            engine.inject(cell_id, "start")
+        engine.tick()
+        return tuple(packet.payload for packet in engine._ready)
+
+    assert surviving_payloads((("a", 1), ("b", 2))) == ((1,),)
+    assert surviving_payloads((("b", 1), ("a", 2))) == ((2,),)
