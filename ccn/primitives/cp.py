@@ -42,9 +42,14 @@ class Cp:
                 (Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),),
                 max(1, len(packets)), transient_state,
             )
-        # Transient state is (episode premises, requests waiting for their
-        # explicitly declared premises). Engine resets it at begin_episode.
-        cached_premises, pending_requests = transient_state or ((), ())
+        # Transient state retains premises and pending supplied or chain
+        # requests for this episode only.
+        state = transient_state or ((), (), ())
+        if len(state) == 2:  # snapshots created by the original M3 contract
+            cached_premises, pending_requests = state
+            pending_chains = ()
+        else:
+            cached_premises, pending_requests, pending_chains = state
         premise_packets = {
             (_EVIDENCE_KINDS[packet.kind], packet.payload): True
             for packet in packets if packet.kind in _EVIDENCE_KINDS
@@ -57,19 +62,26 @@ class Cp:
         for record in cached_premises:
             premise_packets.setdefault((record[0], record[1]), True)
         requests = [decode_compose_request(payload) for payload in pending_requests]
+        chain_requests = list(pending_chains)
         invalid = 0
         for packet in packets:
             if packet.kind != SignalKind.COMPOSE_REQUEST.value:
+                if packet.kind == SignalKind.CHAIN_REQUEST.value:
+                    if len(packet.payload) == 2:
+                        chain_requests.append(packet.payload)
+                    else:
+                        invalid += 1
                 continue
             try:
                 requests.append(decode_compose_request(packet.payload))
             except (TypeError, ValueError, IndexError):
                 invalid += 1
+        chain_cost = len(chain_requests) * max(1, len(premise_packets))
         required = max(1, len(packets) + len(premise_packets) + sum(
             len(request.terms) + len(request.bindings)
             + sum(1 + len(values) for _, values in request.premises)
             for request in requests
-        ) + invalid)
+        ) + chain_cost + invalid)
         if required > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=required)
@@ -88,6 +100,28 @@ class Cp:
             for packet in packets
             if packet.kind in forward_kinds
         )
+        cached_facts = {
+            values[0]: values[1]
+            for (kind_code, values), _ in premise_packets.items()
+            if kind_code == _EVIDENCE_KINDS[SignalKind.FACT.value] and len(values) == 2
+        }
+        unresolved_chains = []
+        chain_premises = []
+        for first_key, next_operand in chain_requests:
+            first_value = cached_facts.get(first_key)
+            second_key = None if first_value is None else first_value * 8 + next_operand
+            second_value = cached_facts.get(second_key) if second_key is not None else None
+            if first_value is None or second_value is None:
+                unresolved_chains.append((first_key, next_operand))
+                continue
+            first_fact = (first_key, first_value)
+            second_fact = (second_key, second_value)
+            premises = ((3, first_fact), (3, second_fact))
+            outputs.append(Packet(
+                self.cell_id, self.target, SignalKind.COMPOSITION.value,
+                encode_composition_proof((second_value,), premises),
+            ))
+            chain_premises.extend(premises)
         completed = []
         deferred = []
         for request in requests:
@@ -122,12 +156,18 @@ class Cp:
             if key not in emitted_evidence:
                 outputs.append(Packet(self.cell_id, self.target, key[0], key[1]))
                 emitted_evidence.add(key)
+        for premise in chain_premises:
+            key = (_EVIDENCE_KINDS_BY_ID[premise[0]], premise[1])
+            if key not in emitted_evidence:
+                outputs.append(Packet(self.cell_id, self.target, key[0], key[1]))
+                emitted_evidence.add(key)
         operations = max(required, len(outputs))
         if operations > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=operations)
         new_premises = tuple(sorted(premise_packets))
-        return CellResult(tuple(outputs), operations, (new_premises, tuple(deferred)))
+        return CellResult(tuple(outputs), operations,
+                          (new_premises, tuple(deferred), tuple(unresolved_chains)))
 
     def learn(self, feedback, persistent_state, operation_budget):
         return CellResult((), max(1, len(feedback)), persistent_state)

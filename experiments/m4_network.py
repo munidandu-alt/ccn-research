@@ -44,10 +44,14 @@ class M4Store(St):
         SignalKind.FACT.value, SignalKind.NOT_FOUND.value,
         SignalKind.AMBIGUOUS.value, SignalKind.ERROR.value,
         SignalKind.INCOMPLETE.value, SignalKind.COMPOSE_REQUEST.value,
-        SignalKind.MATCH_REQUEST.value,
+        SignalKind.STORE_FULL.value, SignalKind.MATCH_REQUEST.value, SignalKind.CHAIN_REQUEST.value,
+        SignalKind.FACT_QUERY.value,
     })
 
     matcher_target: str = ""
+    direct_result_target: str = ""
+    chain_target: str = "cp0"
+    store_shards: tuple[str, ...] = tuple(f"st{i}" for i in range(8))
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -55,6 +59,8 @@ class M4Store(St):
         St.__post_init__(self)
         if not isinstance(self.matcher_target, str) or not self.matcher_target:
             raise ValueError("matcher_target must be a non-empty cell ID")
+        if not isinstance(self.direct_result_target, str) or not self.direct_result_target:
+            raise ValueError("direct_result_target must be a non-empty cell ID")
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
         transient = Counter({(key, value): count for key, value, count in transient_state})
@@ -65,17 +71,26 @@ class M4Store(St):
         for packet in packets:
             if packet.kind == SignalKind.FACT.value:
                 try:
-                    facts.append(decode_fact(packet.payload))
+                    facts.append((decode_fact(packet.payload), packet))
                 except (TypeError, ValueError, IndexError):
                     errors.append(packet)
             elif packet.kind == SignalKind.FACT_QUERY.value:
                 if len(packet.payload) == 1:
-                    queries.append((packet.payload[0], packet))
+                    queries.append((packet.payload[0], 0, None, packet))
+                elif len(packet.payload) == 3 and packet.payload[1] == 1:
+                    queries.append((packet.payload[0], 1, packet.payload[2], packet))
+                elif len(packet.payload) == 2 and packet.payload[1] == 2:
+                    queries.append((packet.payload[0], 2, None, packet))
                 else:
                     errors.append(packet)
-        for fact in facts:
-            if fact in transient or fact in persistent or len(transient) + len(persistent) < self.capacity:
+        overflow = []
+        for fact, source_packet in facts:
+            if fact in transient or fact in persistent:
                 transient[fact] += 1
+            elif len(transient) + len(persistent) < self.capacity:
+                transient[fact] += 1
+            else:
+                overflow.append((fact, source_packet))
         incomplete_packets = tuple(packet for packet in packets if packet.episode_incomplete)
         outputs = []
         causes = []
@@ -83,16 +98,22 @@ class M4Store(St):
             outputs.append(Packet(self.cell_id, self.target, SignalKind.ERROR.value,
                                  (SignalErrorCode.INVALID_ENTITY.value,)))
             causes.append((packet,))
+        for fact, source_packet in overflow:
+            outputs.append(Packet(self.cell_id, self.target, SignalKind.STORE_FULL.value, fact))
+            causes.append((source_packet,))
         if incomplete_packets:
             outputs.append(Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value))
             causes.append((incomplete_packets[0],))
         else:
             support = persistent + transient
-            for key, query_packet in queries:
+            for key, query_mode, next_operand, query_packet in queries:
                 candidates = sorted((value, count) for (fact_key, value), count in support.items()
                                     if fact_key == key)
                 if not candidates:
                     outputs.append(Packet(self.cell_id, self.target, SignalKind.NOT_FOUND.value, (key,)))
+                    causes.append((query_packet,))
+                    outputs.append(Packet(self.cell_id, self.direct_result_target,
+                                          SignalKind.NOT_FOUND.value, (key,)))
                     causes.append((query_packet,))
                     continue
                 best = max(count for _, count in candidates)
@@ -100,16 +121,36 @@ class M4Store(St):
                 if len(winners) != 1:
                     outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value, (key,)))
                     causes.append((query_packet,))
+                    outputs.append(Packet(self.cell_id, self.direct_result_target,
+                                          SignalKind.AMBIGUOUS.value, (key,)))
+                    causes.append((query_packet,))
                 else:
                     value = winners[0]
                     fact = (key, value)
-                    outputs.extend((
-                        Packet(self.cell_id, self.target, SignalKind.FACT.value, fact),
-                        Packet(self.cell_id, self.target, SignalKind.COMPOSE_REQUEST.value,
-                               encode_compose_request(ComposeRequest(
-                                   (Variable(0),), ((0, value),), ((3, fact),)))),
-                    ))
-                    causes.extend(((query_packet,), (query_packet,)))
+                    route_target = self.chain_target if query_mode else self.target
+                    outputs.append(Packet(self.cell_id, route_target, SignalKind.FACT.value, fact))
+                    causes.append((query_packet,))
+                    if query_mode == 0:
+                        outputs.append(Packet(
+                            self.cell_id, self.target, SignalKind.COMPOSE_REQUEST.value,
+                            encode_compose_request(ComposeRequest(
+                                (Variable(0),), ((0, value),), ((3, fact),))),
+                        ))
+                        causes.append((query_packet,))
+                        outputs.append(Packet(self.cell_id, self.direct_result_target,
+                                              SignalKind.FACT.value, fact))
+                        causes.append((query_packet,))
+                    elif query_mode == 1:
+                        outputs.append(Packet(self.cell_id, self.chain_target,
+                                              SignalKind.CHAIN_REQUEST.value,
+                                              (key, next_operand)))
+                        causes.append((query_packet,))
+                        next_key = value * 8 + next_operand
+                        next_store = self.store_shards[next_key % len(self.store_shards)]
+                        outputs.append(Packet(self.cell_id, next_store,
+                                              SignalKind.FACT_QUERY.value,
+                                              (next_key, 2)))
+                        causes.append((query_packet,))
                 match_request = MatchRequest(
                     Pattern(0, (key, Variable(0))),
                     tuple(Candidate(value, (key, value)) for value, _ in candidates),
@@ -155,13 +196,17 @@ class CCNMicroBenchmark:
     """Run observation-backed pair lookups through the M2.1 engine."""
 
     def __init__(self, *, operation_budget=20_000, mailbox_capacity=256,
-                 max_ticks=64, store_capacity=256):
+                 max_ticks=64, store_capacity=256, remove_cp=False, ablate=()):
         if operation_budget < 1 or mailbox_capacity < 1 or max_ticks < 1:
             raise ValueError("Engine limits must be positive")
         self.operation_budget = operation_budget
         self.mailbox_capacity = mailbox_capacity
         self.max_ticks = max_ticks
         self.store_capacity = store_capacity
+        self.ablations = frozenset(ablate) | ({"Cp"} if remove_cp else set())
+        invalid = self.ablations - {"Cp", "Mx", "Gt", "In"}
+        if invalid:
+            raise ValueError(f"Unknown M4 ablations: {sorted(invalid)}")
         self.engine = None
         self.operations = 0
         self.ticks = 0
@@ -181,6 +226,24 @@ class CCNMicroBenchmark:
         lane = store_index // 2
         return store_index if lane < 2 else (4 if lane == 2 else 5)
 
+    def _use(self, primitive):
+        return primitive not in self.ablations
+
+    def _integrator_target(self, lane):
+        return f"in{lane}" if self._use("In") else f"ev{lane}"
+
+    def _composer_target(self, index):
+        lane = index if index < 4 else (2 if index == 4 else 3)
+        if not self._use("In"):
+            return f"ev{lane}"
+        if lane < 3 and self._use("Gt"):
+            return f"gt{lane}"
+        return f"in{lane}"
+
+    def _store_target(self, index):
+        lane = self._lane_for_store(index)
+        return f"cp{self._composer_for_store(index)}" if self._use("Cp") else self._integrator_target(lane)
+
     def _build_engine(self):
         cells = []
         routes = set()
@@ -190,32 +253,42 @@ class CCNMicroBenchmark:
             for kind in getattr(cell, "output_kinds", ()):
                 routes.add((cell.cell_id, target, kind))
 
-        add(En("en0", "in0")); add(En("en1", "in1"))
-        for lane in range(4):
-            add(Mx(f"mx{lane}", f"in{lane}"))
+        add(En("en0", self._integrator_target(0)))
+        add(En("en1", self._integrator_target(1)))
+        if self._use("Mx"):
+            for lane in range(4):
+                add(Mx(f"mx{lane}", self._integrator_target(lane)))
         for i in range(8):
-            composer = f"cp{self._composer_for_store(i)}"
             lane = self._lane_for_store(i)
-            add(M4Store(f"st{i}", composer, capacity=self.store_capacity,
-                        matcher_target=f"mx{lane}"))
-        composer_targets = ("gt0", "gt0", "gt1", "gt1", "gt2", "in3")
-        for i, target in enumerate(composer_targets):
-            add(Cp(f"cp{i}", target))
+            composer = self._store_target(i)
+            chain_target = "cp0" if self._use("Cp") else self._integrator_target(0)
+            matcher = f"mx{lane}" if self._use("Mx") else f"ev{lane}"
+            add(M4Store(
+                f"st{i}", composer, capacity=self.store_capacity,
+                matcher_target=matcher, direct_result_target=f"ev{lane}",
+                chain_target=chain_target,
+            ))
+        if self._use("Cp"):
+            for i in range(6):
+                add(Cp(f"cp{i}", self._composer_target(i)))
+        if self._use("In"):
+            for lane in range(4):
+                add(In(f"in{lane}", f"ev{lane}"))
         for lane in range(4):
-            add(In(f"in{lane}", f"ev{lane}"))
             add(Ev(f"ev{lane}", "m4-result"))
         gate_kinds = (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
                       SignalKind.COMPOSITION.value, SignalKind.ERROR.value,
                       SignalKind.NOT_FOUND.value, SignalKind.INCOMPLETE.value,
                       SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value)
-        for lane in range(3):
-            gate = Gt(f"gt{lane}", f"in{lane}")
-            configured_rules = tuple(
-                (gate_id, encode_gate_request(gate_id, kind)[1])
-                for gate_id, kind in enumerate(gate_kinds)
-            )
-            object.__setattr__(gate, "initial_transient_state", (configured_rules, ()))
-            add(gate)
+        if self._use("Gt"):
+            for lane in range(3):
+                gate = Gt(f"gt{lane}", self._integrator_target(lane))
+                configured_rules = tuple(
+                    (gate_id, encode_gate_request(gate_id, kind)[1])
+                    for gate_id, kind in enumerate(gate_kinds)
+                )
+                object.__setattr__(gate, "initial_transient_state", (configured_rules, ()))
+                add(gate)
         add(Rg("rg0", bounds=((0, 1, 20_000),), initial_levels=((0, 20_000),)))
         add(_ResultSink())
 
@@ -225,8 +298,9 @@ class CCNMicroBenchmark:
             routes.update({(None, f"st{i}", SignalKind.FACT.value),
                            (None, f"st{i}", SignalKind.FACT_PROMOTION.value),
                            (None, f"st{i}", SignalKind.FACT_QUERY.value)})
-        for i in range(6):
-            routes.add((None, f"cp{i}", SignalKind.COMPOSE_REQUEST.value))
+        if self._use("Cp"):
+            for i in range(6):
+                routes.add((None, f"cp{i}", SignalKind.COMPOSE_REQUEST.value))
         for lane in range(4):
             routes.add((None, f"ev{lane}", SignalKind.EVALUATE.value))
         for i in range(2):
@@ -237,30 +311,46 @@ class CCNMicroBenchmark:
         # Store shards route to one composer per lane. Lane 0/1 have two
         # composers; lane 2/3 use one each.
         for i in range(8):
-            composer = f"cp{self._composer_for_store(i)}"
+            lane = self._lane_for_store(i)
+            composer = self._store_target(i)
             for kind in (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
                          SignalKind.STORE_FULL.value, SignalKind.NOT_FOUND.value,
-                         SignalKind.INCOMPLETE.value):
+                         SignalKind.INCOMPLETE.value, SignalKind.AMBIGUOUS.value,
+                         SignalKind.ERROR.value, SignalKind.COMPOSE_REQUEST.value,
+                         SignalKind.CHAIN_REQUEST.value, SignalKind.FACT_QUERY.value):
                 routes.add((f"st{i}", composer, kind))
+            direct = f"ev{lane}"
+            for kind in (SignalKind.FACT.value, SignalKind.NOT_FOUND.value,
+                         SignalKind.AMBIGUOUS.value, SignalKind.ERROR.value,
+                         SignalKind.INCOMPLETE.value):
+                routes.add((f"st{i}", direct, kind))
+            for target in (f"st{j}" for j in range(8)):
+                routes.add((f"st{i}", target, SignalKind.FACT_QUERY.value))
+            chain_target = "cp0" if self._use("Cp") else self._integrator_target(0)
+            routes.add((f"st{i}", chain_target, SignalKind.FACT.value))
+            routes.add((f"st{i}", chain_target, SignalKind.CHAIN_REQUEST.value))
         # Store builds Mx candidates solely from its retrieved observations.
         for i in range(8):
-            matcher = f"mx{self._lane_for_store(i)}"
+            lane = self._lane_for_store(i)
+            matcher = f"mx{lane}" if self._use("Mx") else f"ev{lane}"
             routes.add((f"st{i}", matcher, SignalKind.MATCH_REQUEST.value))
         # Mx and En feed their lane integrators.
-        for lane in range(4):
-            for kind in (SignalKind.MATCH.value, SignalKind.ERROR.value,
-                         SignalKind.INCOMPLETE.value):
-                routes.add((f"mx{lane}", f"in{lane}", kind))
+        if self._use("Mx"):
+            for lane in range(4):
+                for kind in (SignalKind.MATCH.value, SignalKind.ERROR.value,
+                             SignalKind.INCOMPLETE.value):
+                    routes.add((f"mx{lane}", self._integrator_target(lane), kind))
         for i in range(2):
             for kind in (SignalKind.SYMBOL.value, SignalKind.ERROR.value,
                          SignalKind.INCOMPLETE.value):
-                routes.add((f"en{i}", f"in{i}", kind))
+                routes.add((f"en{i}", self._integrator_target(i), kind))
         # The three gates explicitly allow evidence/uncertainty kinds; all
         # declared Gt outputs have their typed route to In.
-        for lane in range(3):
-            gate = f"gt{lane}"
-            for kind in getattr(next(cell for cell in cells if cell.cell_id == gate), "output_kinds"):
-                routes.add((gate, f"in{lane}", kind))
+        if self._use("Gt"):
+            for lane in range(3):
+                gate = f"gt{lane}"
+                for kind in getattr(next(cell for cell in cells if cell.cell_id == gate), "output_kinds"):
+                    routes.add((gate, self._integrator_target(lane), kind))
         # Every composer has declared output routes, even when its target is a
         # gate; gates forward through their lane's In cell.
         # Ev outputs share a read-only sink for metric extraction.
@@ -328,7 +418,7 @@ class CCNMicroBenchmark:
             engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (a,))
             engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (b,))
         activity, activity_ops, activity_packets, activity_ticks = self._drive()
-        engine.inject(f"ev{lane}", SignalKind.EVALUATE.value)
+        engine.inject(f"ev{lane}", SignalKind.EVALUATE.value, (0, key))
         evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
         sink = engine.transient_state("m4-result")
         outcome = next((record for record in reversed(sink)
@@ -363,6 +453,54 @@ class CCNMicroBenchmark:
         engine.begin_episode()
         if any(result.status is RunStatus.BUDGET_EXHAUSTED
                for result in (activity, evaluation)):
+            return PairPrediction(None, 0.0, S.BUDGET_EXHAUSTED)
+        if activity.incomplete or evaluation.incomplete or episode_incomplete:
+            return PairPrediction(None, 0.0, S.INCOMPLETE)
+        return PairPrediction(value, 1.0 if value is not None else 0.0, status)
+
+    def predict_chain(self, first_left, first_right, next_operand):
+        """Evaluate two observed operation facts as one multi-hop query."""
+        started = perf_counter()
+        first_key = first_left * 8 + first_right
+        first_store = first_key % 8
+        engine = self.engine
+        if not engine.episode_active:
+            engine.begin_episode()
+        drops_before = engine.dropped_messages
+        engine.inject(f"st{first_store}", SignalKind.FACT_QUERY.value,
+                      (first_key, 1, next_operand))
+        engine.inject("en0", SignalKind.RAW_ENTITY.value, (first_left,))
+        engine.inject("en1", SignalKind.RAW_ENTITY.value, (first_right,))
+        activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        engine.inject("ev0", SignalKind.EVALUATE.value, (1, first_key, next_operand))
+        evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
+        sink = engine.transient_state("m4-result")
+        outcome = next((record for record in reversed(sink) if record[2] == "ev0"), None)
+        value = None
+        status = S.UNKNOWN
+        if outcome is not None:
+            kind, payload = outcome[0], outcome[1]
+            status = {
+                SignalKind.ANSWER.value: S.ANSWER,
+                SignalKind.UNKNOWN.value: S.UNKNOWN,
+                SignalKind.AMBIGUOUS.value: S.AMBIGUOUS,
+                SignalKind.INCONSISTENT.value: S.INCONSISTENT,
+                SignalKind.ERROR.value: S.ERROR,
+                SignalKind.INCOMPLETE.value: S.INCOMPLETE,
+            }.get(kind, S.UNKNOWN)
+            value = payload[1] if status is S.ANSWER and len(payload) == 2 else None
+        episode_incomplete = engine.episode_incomplete
+        query_operations = activity_ops + eval_ops
+        self.operations = query_operations
+        self.total_operations += query_operations
+        self.ticks += activity_ticks + eval_ticks
+        self.messages += activity_packets + eval_packets
+        self.drops += engine.dropped_messages - drops_before
+        self.evaluation_ms += (perf_counter() - started) * 1000
+        engine.end_episode()
+        engine.run_until_quiescent()
+        engine.begin_episode()
+        if activity.status is RunStatus.BUDGET_EXHAUSTED or evaluation.status is RunStatus.BUDGET_EXHAUSTED:
             return PairPrediction(None, 0.0, S.BUDGET_EXHAUSTED)
         if activity.incomplete or evaluation.incomplete or episode_incomplete:
             return PairPrediction(None, 0.0, S.INCOMPLETE)

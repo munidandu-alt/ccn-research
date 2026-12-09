@@ -10,6 +10,7 @@ from .signals import (
 CP_CELL_TYPE = "ccn.primitives.cp.Cp"
 GT_CELL_TYPE = "ccn.primitives.gt.Gt"
 IN_CELL_TYPE = "ccn.primitives.integrate.In"
+M4_STORE_CELL_TYPE = "experiments.m4_network.M4Store"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +45,14 @@ class Ev:
                 max(1, len(packets)), transient_state,
             )
         requests = [packet for packet in packets if packet.kind == SignalKind.EVALUATE.value]
-        invalid_requests = sum(bool(packet.payload) for packet in requests)
+        def valid_evaluation(packet):
+            payload = packet.payload
+            return (not payload or (len(payload) == 2 and payload[0] == 0)
+                    or (len(payload) == 3 and payload[0] == 1))
+
+        invalid_requests = sum(not valid_evaluation(packet) for packet in requests)
+        query_mode = requests[-1].payload[0] if requests and requests[-1].payload else None
+        query_key = requests[-1].payload[1] if query_mode in (0, 1) else None
         prior_records, prior_error, prior_inconsistent = self._unpack_state(transient_state)
         evidence_records = set(prior_records)
         has_error = prior_error
@@ -128,6 +136,8 @@ class Ev:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value))
             else:
                 candidates, untrusted = self._candidates(ordered_records)
+                if query_mode == 0 and query_key is not None:
+                    candidates.update(self._direct_store_candidates(ordered_records, query_key))
                 if untrusted:
                     outputs.append(Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value))
                 elif not candidates:
@@ -147,6 +157,22 @@ class Ev:
                               budget_exhausted=True, required_operations=operations)
         new_state = (ordered_records, has_error, has_inconsistent)
         return CellResult(tuple(outputs), operations, new_state)
+
+    @staticmethod
+    def _direct_store_candidates(records, query_key):
+        """Accept an exact fact only when engine-stamped by the M4 Store."""
+        candidates = set()
+        for record in records:
+            kind_code, values, source, source_type, source_tick, emission_index, lineage, lineage_types = record
+            if (kind_code != _EVIDENCE_KINDS[SignalKind.FACT.value]
+                    or len(values) != 2 or values[0] != query_key
+                    or source_type != M4_STORE_CELL_TYPE
+                    or source is None or source_tick is None or emission_index is None
+                    or not lineage or lineage[-1] != source
+                    or source_type not in lineage_types):
+                continue
+            candidates.add((values[1],))
+        return candidates
 
     @staticmethod
     def _unpack_state(state):

@@ -34,6 +34,7 @@ class SignalKind(str, Enum):
     REGULATE_REQUEST = "regulate_request"
     REGULATED = "regulated"
     REGULATE_LEARNING = "regulate_learning"
+    CHAIN_REQUEST = "chain_request"
 
 
 class SignalErrorCode(int, Enum):
