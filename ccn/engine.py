@@ -27,6 +27,8 @@ class Packet:
     phase: PacketPhase = PacketPhase.ACTIVITY
     source_tick: int | None = None  # stamped by Engine for cell emissions
     emission_index: int | None = None  # stamped by Engine within a cell's tick output
+    episode_incomplete: bool | None = None  # stamped when the engine delivers the packet
+    eligibility_state: object = None  # attached by Engine to post-episode feedback
 
     def __post_init__(self):
         if self.source is not None and (not isinstance(self.source, str) or not self.source):
@@ -51,6 +53,10 @@ class Packet:
             or self.emission_index < 0
         ):
             raise ValueError("Packet emission_index must be a non-negative integer or None")
+        if self.episode_incomplete is not None and not isinstance(self.episode_incomplete, bool):
+            raise ValueError("Packet episode_incomplete must be bool or None")
+        if self.eligibility_state is not None and not _is_immutable_state(self.eligibility_state):
+            raise ValueError("Packet eligibility_state must be immutable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,12 +64,15 @@ class CellResult:
     """Cell output, next phase-local state, and declared operation cost.
 
     At least one operation must be charged for each input packet; implementations
-    should include any additional work in the reported cost.
+    should include additional work in the reported cost. A cell that cannot
+    complete atomically within the available budget can set ``budget_exhausted``
+    and emit no packets; the engine defers its input to a later tick.
     """
 
     packets: tuple[Packet, ...] = ()
     operations: int = 1
     state: object = None
+    budget_exhausted: bool = False
 
 
 class Cell(Protocol):
@@ -72,7 +81,9 @@ class Cell(Protocol):
     Cells are stateless processors: they keep no mutable runtime data on the
     cell object. The engine owns immutable per-cell snapshots. ``step`` reads
     transient and persistent state but returns only updated transient state;
-    ``learn`` receives both snapshots and returns only updated persistent state.
+    ``learn`` receives feedback and returns only updated persistent state. The
+    engine stamps episode context onto delivered packets, including eligibility
+    state on feedback packets.
     Learning processes post-episode feedback. Implementations respect budget.
     """
 
@@ -82,12 +93,11 @@ class Cell(Protocol):
 
     def step(
         self, packets: tuple[Packet, ...], transient_state: object, persistent_state: object,
-        operation_budget: int, episode_incomplete: bool,
+        operation_budget: int,
     ) -> CellResult: ...
 
     def learn(
-        self, packets: tuple[Packet, ...], transient_state: object, persistent_state: object,
-        operation_budget: int, episode_incomplete: bool,
+        self, feedback: tuple[Packet, ...], persistent_state: object, operation_budget: int,
     ) -> CellResult: ...
 
 
@@ -261,8 +271,11 @@ class Engine:
             raise TypeError("submit expects a Packet")
         if packet.phase is not PacketPhase.ACTIVITY:
             raise ValueError("Feedback packets are delivered only by end_episode")
-        if packet.source_tick is not None or packet.emission_index is not None:
-            raise ValueError("Packet emission provenance is stamped by the engine")
+        if (
+            packet.source_tick is not None or packet.emission_index is not None
+            or packet.episode_incomplete is not None or packet.eligibility_state is not None
+        ):
+            raise ValueError("Packet emission and episode context are stamped by the engine")
         self._check_route(packet)
         self._enqueue(packet)
 
@@ -329,8 +342,11 @@ class Engine:
                 raise ValueError("Feedback must be external Packet values with source=None")
             if packet.phase is not PacketPhase.ACTIVITY:
                 raise ValueError("Pass activity packets; the engine marks them as feedback")
-            if packet.source_tick is not None or packet.emission_index is not None:
-                raise ValueError("Packet emission provenance is stamped by the engine")
+            if (
+                packet.source_tick is not None or packet.emission_index is not None
+                or packet.episode_incomplete is not None or packet.eligibility_state is not None
+            ):
+                raise ValueError("Packet emission and episode context are stamped by the engine")
             marked = replace(packet, phase=PacketPhase.FEEDBACK)
             self._check_route(marked)
             prepared.append(marked)
@@ -432,18 +448,27 @@ class Engine:
                     raise RuntimeError("Feedback cannot be delivered during an active episode")
                 if phase is PacketPhase.ACTIVITY and not self._episode_active:
                     raise RuntimeError("Activity cannot be delivered after an episode")
+                eligibility = self._transient_states[cell_id] if phase is PacketPhase.FEEDBACK else None
+                incoming = tuple(
+                    replace(
+                        packet, episode_incomplete=tick_incomplete,
+                        eligibility_state=eligibility,
+                    )
+                    for packet in incoming
+                )
                 if phase is PacketPhase.ACTIVITY:
                     result = self._cells[cell_id].step(
                         incoming, self._transient_states[cell_id],
-                        self._persistent_states[cell_id], remaining, tick_incomplete,
+                        self._persistent_states[cell_id], remaining,
                     )
                 else:
                     result = self._cells[cell_id].learn(
-                        incoming, self._transient_states[cell_id],
-                        self._persistent_states[cell_id], remaining, tick_incomplete,
+                        incoming, self._persistent_states[cell_id], remaining,
                     )
                 if not isinstance(result, CellResult):
                     raise TypeError(f"Cell {cell_id!r} must return CellResult")
+                if not isinstance(result.budget_exhausted, bool):
+                    raise TypeError(f"Cell {cell_id!r} budget_exhausted must be bool")
                 if (
                     not isinstance(result.operations, int)
                     or isinstance(result.operations, bool)
@@ -459,6 +484,13 @@ class Engine:
                     raise TypeError(f"Cell {cell_id!r} must return a tuple of Packets")
                 if len(result.packets) > result.operations:
                     raise ValueError(f"Cell {cell_id!r} emitted more packets than its operation cost")
+                if result.budget_exhausted:
+                    if result.packets:
+                        raise ValueError("Budget-exhausted cells cannot emit partial results")
+                    deferred_packets.extend(incoming)
+                    operations += result.operations
+                    exhausted = True
+                    continue
                 if phase is PacketPhase.FEEDBACK and result.packets:
                     raise ValueError("Learning feedback handlers cannot emit packets")
                 if any(output.phase is not PacketPhase.ACTIVITY for output in result.packets):
@@ -470,6 +502,7 @@ class Engine:
                     replace(
                         output, source=cell_id, source_tick=tick_id,
                         emission_index=index, provenance=lineage,
+                        episode_incomplete=None, eligibility_state=None,
                     )
                     for index, output in enumerate(result.packets)
                 )
