@@ -44,6 +44,8 @@ def infer(query,predict_pair,operation_budget=4096,max_depth=8):
             result = predict_pair(predicate,query.premises[i].predicate)
             if result.status == S.BUDGET_EXHAUSTED:
                 return Prediction(None,0.,S.BUDGET_EXHAUSTED,operations)
+            if result.status == S.INCONSISTENT:
+                return Prediction(None,0.,S.INCONSISTENT,operations)
             if result.status == S.AMBIGUOUS:
                 ambiguous = True
                 break

@@ -22,6 +22,21 @@ def test_split(count):
     assert not set(a)&set(b)
     assert set(a)==set(split(world("D4",0),0,64)[0][:count])
 
+@pytest.mark.parametrize("kind",WORLDS)
+@pytest.mark.parametrize("count",REGIMES)
+@pytest.mark.parametrize("majority",[False,True])
+@pytest.mark.parametrize("seed",range(10))
+def test_every_observed_pair_answers_directly_at_every_regime(kind,count,majority,seed):
+    table=world(kind,seed)
+    seen,_=split(table,seed,count)
+    m=ConstraintBaseline(budget=1,majority=majority)
+    for row in observations(seen,seed): m.observe(*row)
+    for a,b,c in seen:
+        p=m.predict_pair(a,b)
+        assert p.status==S.ANSWER
+        assert p.predicate==c
+        assert m.operations==0
+
 def test_solver_unique():
     m=ConstraintBaseline(n=2,budget=10000)
     for row in [(0,0,0),(0,1,1),(1,0,1),(1,1,0)]: m.observe(*row)
@@ -33,11 +48,21 @@ def test_solver_ambiguous_and_budget():
     assert m.predict_pair(0,0).status==S.BUDGET_EXHAUSTED
     assert m.operations==1
 
+def test_inconsistent_is_distinct_from_ambiguous_and_budget_exhausted():
+    assert ConstraintBaseline(n=2,budget=10000).predict_pair(0,0).status==S.AMBIGUOUS
+    inconsistent=ConstraintBaseline(n=2,budget=10000)
+    inconsistent.observe(0,0,0)
+    inconsistent.observe(0,0,1)
+    assert inconsistent.predict_pair(0,0).status==S.INCONSISTENT
+    assert inconsistent.predict_pair(0,1).status==S.INCONSISTENT
+    exhausted=ConstraintBaseline(budget=1)
+    assert exhausted.predict_pair(0,0).status==S.BUDGET_EXHAUSTED
+
 def test_noise_and_conflict():
     a=ConstraintBaseline(n=2); b=ConstraintBaseline(n=2,majority=True,assume_associative=False)
     for m in (a,b):
         for row in [(0,0,0),(0,0,0),(0,0,1)]: m.observe(*row)
-    assert a.predict_pair(0,0).status==S.AMBIGUOUS
+    assert a.predict_pair(0,0).status==S.INCONSISTENT
     assert b.predict_pair(0,0).predicate==0
 
 def test_random_fallback():

@@ -7,6 +7,7 @@ class PredictionStatus(Enum):
     UNKNOWN = auto()
     AMBIGUOUS = auto()
     BUDGET_EXHAUSTED = auto()
+    INCONSISTENT = auto()
 
 @dataclass(frozen=True, slots=True)
 class Relation:

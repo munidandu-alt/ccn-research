@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ccn.types import Relation, Query, PredictionStatus as S
+from ccn.types import Relation, Query, PairPrediction, PredictionStatus as S
 from ccn.plasticity import EdgeState
 from baselines.frequency import FrequencyBaseline
 from baselines.neural import NeuralBaseline
@@ -62,6 +62,11 @@ def test_paths():
     assert p.status==S.BUDGET_EXHAUSTED and p.operations<=1
     m.observe(0,1,3)
     assert m.predict(q).status==S.AMBIGUOUS
+
+def test_inconsistent_pair_status_propagates_through_inference():
+    q = query((10,0,11),(11,1,12))
+    p = infer(q,lambda a,b:PairPrediction(None,0.,S.INCONSISTENT))
+    assert p.status==S.INCONSISTENT
 
 def test_conflicts():
     m = FrequencyBaseline()
