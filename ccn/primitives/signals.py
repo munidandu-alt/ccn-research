@@ -127,7 +127,14 @@ class ComposeRequest:
         for premise in self.premises:
             if not isinstance(premise, tuple) or len(premise) != 2:
                 raise ValueError("Each premise must be a (kind_code, values) pair")
-            if premise[0] not in _EVIDENCE_KINDS_BY_ID or not isinstance(premise[1], tuple):
+            allowed_premises = {
+                _EVIDENCE_KINDS[SignalKind.SYMBOL.value],
+                _EVIDENCE_KINDS[SignalKind.MATCH.value],
+                _EVIDENCE_KINDS[SignalKind.FACT.value],
+                _EVIDENCE_KINDS[SignalKind.FACT_CONFLICT.value],
+                _EVIDENCE_KINDS[SignalKind.COMPOSITION.value],
+            }
+            if premise[0] not in allowed_premises or not isinstance(premise[1], tuple):
                 raise ValueError("Premise kind or values are invalid")
             for value in premise[1]:
                 _require_nonnegative(value, "premise value")

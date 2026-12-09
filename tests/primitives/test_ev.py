@@ -56,6 +56,35 @@ def test_full_cp_in_ev_chain_produces_answer(probe):
     assert answer[3] == (1, 42)
 
 
+def test_cp_uses_premise_that_arrived_before_compose_request(probe):
+    engine = _chain(probe)
+    engine.inject("cp", SignalKind.FACT.value, (1, 42))
+    engine.tick()  # Cp caches the premise and forwards it to In.
+    engine.tick()  # In retains the premise before any composition request.
+    request = ComposeRequest((Variable(0),), ((0, 42),), ((3, (1, 42)),))
+    engine.inject("cp", SignalKind.COMPOSE_REQUEST.value, encode_compose_request(request))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    answer = engine.transient_state("probe")[0]
+    assert answer[2] == SignalKind.ANSWER.value
+    assert answer[3] == (1, 42)
+
+
+def test_cp_uses_premise_that_arrives_after_compose_request(probe):
+    engine = _chain(probe)
+    request = ComposeRequest((Variable(0),), ((0, 42),), ((3, (1, 42)),))
+    engine.inject("cp", SignalKind.COMPOSE_REQUEST.value, encode_compose_request(request))
+    engine.tick()  # Cp retains the unresolved request in episode transient state.
+    engine.inject("cp", SignalKind.FACT.value, (1, 42))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    answer = engine.transient_state("probe")[0]
+    assert answer[2] == SignalKind.ANSWER.value
+    assert answer[3] == (1, 42)
+
+
 def test_ev_accumulates_evidence_that_arrives_before_evaluate(probe):
     engine = _chain(probe)
     _supply_rule(engine, 1, 42)
