@@ -45,7 +45,9 @@ def test_gt_rule_is_episode_local_and_absent_rule_holds_data(probe):
     engine.begin_episode()
     engine.inject("gt", SignalKind.RAW_ENTITY.value, (4,))
     engine.run_until_quiescent()
-    assert engine.transient_state("gt")[1] == ((SignalKind.RAW_ENTITY.value, (4,)),)
+    assert len(engine.transient_state("gt")[1]) == 1
+    assert engine.transient_state("gt")[1][0].kind == SignalKind.RAW_ENTITY.value
+    assert engine.transient_state("gt")[1][0].payload == (4,)
     assert engine.transient_state("probe") == ()
 
 
@@ -56,7 +58,7 @@ def test_gt_rechecks_data_when_rule_arrives_later(probe):
         [(None, "gt", SignalKind.GATE_REQUEST.value),
          (None, "gt", SignalKind.FACT.value)],
     )
-    engine.inject("gt", SignalKind.FACT.value, (3, 4))
+    engine.inject("gt", SignalKind.FACT.value, (3, 4), ("sensor-9",))
     engine.run_until_quiescent()
     assert engine.transient_state("probe") == ()
     engine.inject("gt", SignalKind.GATE_REQUEST.value,
@@ -68,6 +70,7 @@ def test_gt_rechecks_data_when_rule_arrives_later(probe):
     ]
     assert observed[0][3] == (3, 4)
     assert observed[1][3] == (5, 5)
+    assert observed[0][4] == ("sensor-9", "gt")
 
 
 def test_gt_combines_multiple_rules_into_one_decision_per_packet(probe):

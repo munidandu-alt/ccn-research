@@ -35,19 +35,19 @@ class Mx:
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
         requests = []
-        invalid_count = 0
+        invalid_packets = []
         for packet in packets:
             if packet.kind != SignalKind.MATCH_REQUEST.value:
                 continue
             try:
-                requests.append(decode_match_request(packet.payload))
+                requests.append((decode_match_request(packet.payload), packet))
             except (TypeError, ValueError, IndexError):
-                invalid_count += 1
+                invalid_packets.append(packet)
         required_operations = len(packets) + sum(
             len(request.candidates) * max(1, len(request.pattern.terms))
-            for request in requests
+            for request, _ in requests
         )
-        required_operations += invalid_count
+        required_operations += len(invalid_packets)
         required_operations = max(1, required_operations)
         if required_operations > operation_budget:
             return CellResult(
@@ -55,22 +55,28 @@ class Mx:
                 budget_exhausted=True, required_operations=required_operations,
             )
         if any(packet.episode_incomplete for packet in packets):
+            affected = tuple(packet for packet in packets if packet.episode_incomplete)
             return CellResult((Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),),
-                              max(required_operations, 1), transient_state)
+                              max(required_operations, 1), transient_state,
+                              packet_causes=(affected,))
 
         outputs = []
         outputs.extend(
             Packet(self.cell_id, self.target, SignalKind.ERROR.value,
                    (SignalErrorCode.MALFORMED_MATCH_REQUEST.value,))
-            for _ in range(invalid_count)
+            for _ in invalid_packets
         )
-        for request in requests:
-            outputs.extend(self._match_request(request))
+        causes = [(packet,) for packet in invalid_packets]
+        for request, source_packet in requests:
+            matches = self._match_request(request)
+            outputs.extend(matches)
+            causes.extend((source_packet,) for _ in matches)
         operations = max(required_operations, len(outputs))
         if operations > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=operations)
-        return CellResult(tuple(outputs), operations, transient_state)
+        return CellResult(tuple(outputs), operations, transient_state,
+                          packet_causes=tuple(causes))
 
     def _match_request(self, request: MatchRequest) -> tuple[Packet, ...]:
         matches = []

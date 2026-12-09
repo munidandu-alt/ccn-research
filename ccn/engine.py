@@ -83,6 +83,10 @@ class CellResult:
     state: object = None
     budget_exhausted: bool = False
     required_operations: int | None = None
+    # One tuple of engine-delivered causal packets per output packet. Empty
+    # causes mean the output came from the cell's own computation alone. A
+    # cause may be from this tick or a prior packet delivered to this cell.
+    packet_causes: tuple[tuple[Packet, ...], ...] | None = None
 
 
 class Cell(Protocol):
@@ -167,6 +171,12 @@ def _is_immutable_state(value: object) -> bool:
         return all(_is_immutable_state(item) for item in value)
     if isinstance(value, frozenset):
         return all(_is_immutable_state(item) for item in value)
+    if isinstance(value, Packet):
+        return all(_is_immutable_state(item) for item in (
+            value.source, value.target, value.kind, value.payload, value.provenance,
+            value.phase, value.source_tick, value.emission_index, value.episode_incomplete,
+            value.eligibility_state, value.source_type, value.provenance_types,
+        ))
     return False
 
 
@@ -202,6 +212,7 @@ class Engine:
             raise ValueError("Cell IDs must be non-empty strings")
         self._persistent_states = {cell_id: cell.initial_persistent_state for cell_id, cell in self._cells.items()}
         self._transient_states = {cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()}
+        self._packet_history = {cell_id: set() for cell_id in self._cells}
         if not isinstance(operation_budget, int) or isinstance(operation_budget, bool) or operation_budget < 1:
             raise ValueError("Operation budget must be a positive integer")
         if not isinstance(mailbox_capacity, int) or isinstance(mailbox_capacity, bool) or mailbox_capacity < 1:
@@ -354,6 +365,7 @@ class Engine:
         self._transient_states = {
             cell_id: cell.initial_transient_state for cell_id, cell in self._cells.items()
         }
+        self._packet_history = {cell_id: set() for cell_id in self._cells}
 
     def end_episode(self, feedback: Iterable[Packet] = ()) -> None:
         """Close activity, then queue typed learning signals for the learn phase.
@@ -470,6 +482,7 @@ class Engine:
         emitted_by_cell: dict[str, list[Packet]] = {}
         dropped_by_cell: dict[str, list[Packet]] = {}
         record_inputs: list[tuple[PacketPhase, str, tuple[Packet, ...], int | None]] = []
+        delivered_inputs: dict[str, set[Packet]] = {}
         failed_messages = 0
         scheduled = sorted(inboxes)
         priority_cell = self._next_tick_priority
@@ -512,6 +525,7 @@ class Engine:
                     )
                     for packet in incoming
                 )
+                delivered_inputs.setdefault(cell_id, set()).update(incoming)
                 if phase is PacketPhase.ACTIVITY:
                     result = self._cells[cell_id].step(
                         incoming, self._transient_states[cell_id],
@@ -544,6 +558,11 @@ class Engine:
                     raise TypeError(f"Cell {cell_id!r} returned mutable state")
                 if not isinstance(result.packets, tuple) or any(not isinstance(p, Packet) for p in result.packets):
                     raise TypeError(f"Cell {cell_id!r} must return a tuple of Packets")
+                if result.packet_causes is not None and (
+                    not isinstance(result.packet_causes, tuple)
+                    or len(result.packet_causes) != len(result.packets)
+                ):
+                    raise ValueError(f"Cell {cell_id!r} packet_causes must align with its outputs")
                 if len(result.packets) > result.operations:
                     raise ValueError(f"Cell {cell_id!r} emitted more packets than its operation cost")
                 if result.budget_exhausted:
@@ -568,22 +587,32 @@ class Engine:
                     raise ValueError("Learning feedback handlers cannot emit packets")
                 if any(output.phase is not PacketPhase.ACTIVITY for output in result.packets):
                     raise ValueError("Cells cannot create post-episode feedback packets")
-                lineage = tuple(dict.fromkeys(
-                    value for packet in incoming for value in packet.provenance
-                )) + (cell_id,)
                 cell_type = f"{type(self._cells[cell_id]).__module__}.{type(self._cells[cell_id]).__qualname__}"
-                type_lineage = tuple(dict.fromkeys(
-                    value for packet in incoming for value in packet.provenance_types
-                )) + (cell_type,)
-                stamped = tuple(
-                    replace(
+                stamped_items = []
+                allowed_causes = self._packet_history[cell_id] | set(incoming)
+                for index, output in enumerate(result.packets):
+                    causes = (() if result.packet_causes is None
+                              else result.packet_causes[index])
+                    if not isinstance(causes, tuple) or any(
+                        not isinstance(cause, Packet) or cause not in allowed_causes
+                        for cause in causes
+                    ):
+                        raise ValueError(
+                            f"Cell {cell_id!r} output {index} cites a packet it never received"
+                        )
+                    lineage = tuple(dict.fromkeys(
+                        value for packet in causes for value in packet.provenance
+                    )) + (cell_id,)
+                    type_lineage = tuple(dict.fromkeys(
+                        value for packet in causes for value in packet.provenance_types
+                    )) + (cell_type,)
+                    stamped_items.append(replace(
                         output, source=cell_id, source_tick=tick_id,
                         emission_index=index, provenance=lineage,
                         episode_incomplete=None, eligibility_state=None,
                         source_type=cell_type, provenance_types=type_lineage,
-                    )
-                    for index, output in enumerate(result.packets)
-                )
+                    ))
+                stamped = tuple(stamped_items)
                 for output in stamped:
                     self._check_route(output)
 
@@ -660,6 +689,8 @@ class Engine:
         ):
             self._episode_incomplete = True
         self._last_cell_id = last_cell_id
+        for cell_id, delivered in delivered_inputs.items():
+            self._packet_history[cell_id].update(delivered)
         self._transient_states.update(transient_updates)
         self._persistent_states.update(persistent_updates)
         self._dropped_messages += dropped_messages

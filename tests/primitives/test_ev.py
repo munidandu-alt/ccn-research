@@ -80,6 +80,64 @@ def test_full_cp_gt_in_ev_chain_preserves_answer_and_cp_lineage(probe):
     answer = engine.transient_state("probe")[0]
     assert answer[2] == SignalKind.ANSWER.value
     assert answer[3] == (1, 42)
+    relay = next(packet for record in engine.causal_log if record.cell_id == "gt"
+                 for packet in record.emitted
+                 if packet.kind == SignalKind.COMPOSITION.value)
+    assert relay.source_type == "ccn.primitives.gt.Gt"
+    assert relay.provenance == ("cp", "gt")
+    assert relay.provenance_types == (
+        "ccn.primitives.cp.Cp", "ccn.primitives.gt.Gt",
+    )
+
+
+def test_rogue_composition_does_not_inherit_cp_lineage_through_gt(probe):
+    class RogueComposer:
+        cell_id = "rogue"
+        initial_persistent_state = ()
+        initial_transient_state = ()
+
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            if not packets:
+                return CellResult((), 1, transient_state)
+            forged = Packet(
+                self.cell_id, "gt", SignalKind.COMPOSITION.value,
+                encode_composition_proof((99,), ((3, (1, 1)),)),
+            )
+            return CellResult((forged,), 1, transient_state)
+
+        def learn(self, feedback, persistent_state, operation_budget):
+            return CellResult((), max(1, len(feedback)), persistent_state)
+
+    composer = Cp("cp", "gt")
+    gate = Gt("gt", "in")
+    integrator = In("in", "ev")
+    evaluator = Ev("ev", "probe")
+    rogue = RogueComposer()
+    engine = primitive_engine(
+        [composer, gate, integrator, evaluator, rogue, probe],
+        [(None, "cp", SignalKind.FACT.value),
+         (None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "rogue", "start"), ("rogue", "gt", SignalKind.COMPOSITION.value),
+         (None, "ev", SignalKind.EVALUATE.value)],
+    )
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(1, SignalKind.FACT.value))
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(2, SignalKind.COMPOSITION.value))
+    engine.inject("cp", SignalKind.FACT.value, (1, 1))
+    engine.inject("rogue", "start")
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    relay_record = next(record for record in engine.causal_log
+                        if record.cell_id == "gt" and any(
+                            packet.kind == SignalKind.COMPOSITION.value
+                            for packet in record.emitted
+                        ))
+    relayed_fake = next(packet for packet in relay_record.emitted
+                        if packet.kind == SignalKind.COMPOSITION.value)
+    assert "cp" not in relayed_fake.provenance
+    engine.inject("ev", SignalKind.EVALUATE.value)
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("probe")[0][2] == SignalKind.UNKNOWN.value
 
 
 def test_cp_uses_premise_that_arrived_before_compose_request(probe):

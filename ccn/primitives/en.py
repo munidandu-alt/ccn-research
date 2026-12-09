@@ -31,9 +31,12 @@ class En:
     def step(self, packets, transient_state, persistent_state, operation_budget):
         operations = max(1, len(packets))
         if any(packet.episode_incomplete for packet in packets):
+            affected = tuple(packet for packet in packets if packet.episode_incomplete)
             outputs = (Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),)
+            causes = (affected,)
         else:
             outputs = []
+            causes = []
             for packet in packets:
                 if packet.kind != SignalKind.RAW_ENTITY.value:
                     continue
@@ -42,12 +45,15 @@ class En:
                         self.cell_id, self.target, SignalKind.ERROR.value,
                         (SignalErrorCode.INVALID_ENTITY.value,),
                     ))
+                    causes.append((packet,))
                 else:
                     outputs.append(Packet(
                         self.cell_id, self.target, SignalKind.SYMBOL.value,
                         packet.payload, packet.provenance,
                     ))
-        return CellResult(tuple(outputs), max(operations, len(outputs)), transient_state)
+                    causes.append((packet,))
+        return CellResult(tuple(outputs), max(operations, len(outputs)), transient_state,
+                          packet_causes=tuple(causes))
 
     def learn(self, feedback, persistent_state, operation_budget):
         return CellResult((), max(1, len(feedback)), persistent_state)

@@ -53,37 +53,41 @@ class Rg:
     def step(self, packets, transient_state, persistent_state, operation_budget):
         if any(packet.episode_incomplete or packet.kind == SignalKind.INCOMPLETE.value
                for packet in packets):
+            affected = tuple(packet for packet in packets
+                             if packet.episode_incomplete or packet.kind == SignalKind.INCOMPLETE.value)
             return CellResult((Packet(self.cell_id, self.target, SignalKind.INCOMPLETE.value),),
-                              max(1, len(packets)), transient_state)
+                              max(1, len(packets)), transient_state,
+                              packet_causes=(affected,))
 
         bounds = {resource: (lower, upper) for resource, lower, upper in self.bounds}
         persistent_levels, _invalid_feedback = persistent_state
         levels = dict(persistent_levels)
         levels.update(dict(transient_state))
         requests = []
-        malformed = 0
+        malformed = []
         for packet in packets:
             if packet.kind != SignalKind.REGULATE_REQUEST.value:
                 continue
             payload = packet.payload
             if (len(payload) != 3 or any(not isinstance(value, int) or isinstance(value, bool)
                                           or value < 0 for value in payload)):
-                malformed += 1
+                malformed.append(packet)
                 continue
             resource, desired, max_step = payload
             if resource not in bounds or max_step < 1:
-                malformed += 1
+                malformed.append(packet)
                 continue
-            requests.append((resource, desired, max_step))
-        required = max(1, len(packets) + len(requests) + malformed)
+            requests.append((resource, desired, max_step, packet))
+        required = max(1, len(packets) + len(requests) + len(malformed))
         if required > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=required)
         outputs = [Packet(self.cell_id, self.target, SignalKind.ERROR.value,
                           (SignalErrorCode.MALFORMED_REGULATION.value,))
-                   for _ in range(malformed)]
+                   for _ in malformed]
+        causes = [(packet,) for packet in malformed]
         next_levels = dict(levels)
-        for resource, desired, max_step in requests:
+        for resource, desired, max_step, packet in requests:
             lower, upper = bounds[resource]
             desired = min(upper, max(lower, desired))
             current = next_levels.get(resource, lower)
@@ -92,11 +96,13 @@ class Rg:
             next_levels[resource] = updated
             outputs.append(Packet(self.cell_id, self.target, SignalKind.REGULATED.value,
                                   (resource, updated)))
+            causes.append((packet,))
         if len(outputs) > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=len(outputs))
         episode_levels = tuple(sorted(next_levels.items()))
-        return CellResult(tuple(outputs), max(required, len(outputs)), episode_levels)
+        return CellResult(tuple(outputs), max(required, len(outputs)), episode_levels,
+                          packet_causes=tuple(causes))
 
     def learn(self, feedback, persistent_state, operation_budget):
         if any(packet.episode_incomplete for packet in feedback):

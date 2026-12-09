@@ -25,7 +25,10 @@ class Forward:
             for packet in packets
         )
         observed = tuple((packet.kind, packet.payload) for packet in packets)
-        return CellResult(output, max(1, len(packets)), transient_state + observed)
+        return CellResult(
+            output, max(1, len(packets)), transient_state + observed,
+            packet_causes=tuple((packet,) for packet in packets),
+        )
 
     def learn(self, packets, persistent_state, operation_budget):
         return CellResult((), max(1, len(packets)), persistent_state)
@@ -381,7 +384,10 @@ def test_same_input_twice_produces_byte_identical_causal_log():
         def step(self, packets, transient_state, persistent_state, operation_budget):
             forged = tuple(Packet("forged", self.target, packet.kind, packet.payload,
                                   ("forged-lineage",), source_tick=999) for packet in packets)
-            return CellResult(forged, max(1, len(packets)), transient_state)
+            return CellResult(
+                forged, max(1, len(packets)), transient_state,
+                packet_causes=tuple((packet,) for packet in packets),
+            )
 
     def execute():
         engine = Engine(
@@ -556,7 +562,10 @@ def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
                        ("forged-lineage",), source_tick=999, emission_index=999)
                 for packet in packets
             )
-            return CellResult(forged, max(1, len(packets)), transient_state)
+            return CellResult(
+                forged, max(1, len(packets)), transient_state,
+                packet_causes=tuple((packet,) for packet in packets),
+            )
 
     engine = Engine(
         [ForgingCell("a", "b"), Forward("b", "b")],
@@ -570,6 +579,45 @@ def test_cell_supplied_provenance_is_overwritten_by_engine_stamping():
     assert emitted.source_tick == 1
     assert emitted.emission_index == 0
     assert emitted.provenance == ("external", "a")
+
+
+def test_output_lineage_uses_only_its_declared_cause_packets():
+    class Selective(Forward):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            output = Packet(self.cell_id, self.target, "result")
+            return CellResult((output,), max(1, len(packets)), transient_state,
+                              packet_causes=((packets[1],),))
+
+    engine = Engine(
+        [Selective("select", "sink"), Forward("sink", "sink")],
+        [(None, "select", "input"), ("select", "sink", "result"),
+         ("sink", "sink", "result")],
+    )
+    engine.inject("select", "input", (1,), ("cp",))
+    engine.inject("select", "input", (2,), ("rogue",))
+    engine.tick()
+    emitted = engine.causal_log[0].emitted[0]
+    assert emitted.provenance == ("rogue", "select")
+
+
+def test_output_cannot_claim_a_packet_the_cell_never_received():
+    class ForgedCause(Forward):
+        def step(self, packets, transient_state, persistent_state, operation_budget):
+            fake = Packet("cp", self.target, "input", (99,), ("cp",),
+                          source_tick=1, emission_index=0, source_type="ccn.primitives.cp.Cp",
+                          provenance_types=("ccn.primitives.cp.Cp",))
+            output = Packet(self.cell_id, self.target, "result")
+            return CellResult((output,), max(1, len(packets)), transient_state,
+                              packet_causes=((fake,),))
+
+    engine = Engine(
+        [ForgedCause("cell", "sink"), Forward("sink", "sink")],
+        [(None, "cell", "trigger"), ("cell", "sink", "result"),
+         ("sink", "sink", "result")],
+    )
+    engine.inject("cell", "trigger")
+    with pytest.raises(ValueError, match="cites a packet it never received"):
+        engine.tick()
 
 
 def test_swapping_sender_ids_flips_overflow_survivor_by_id_tiebreak():

@@ -161,20 +161,29 @@ class Ev:
                 untrusted = True
                 continue
             valid_origin = (
-                source_type in {CP_CELL_TYPE, GT_CELL_TYPE}
-                and CP_CELL_TYPE in lineage_types
-                and source is not None
+                (source_type == CP_CELL_TYPE and CP_CELL_TYPE in lineage_types)
+                or (source_type == GT_CELL_TYPE and Ev._is_cp_to_gt_relay(lineage_types))
+            ) and (
+                source is not None
                 and source_tick is not None
                 and emission_index is not None
                 and bool(lineage)
                 and lineage[-1] == source
-                and source_type in lineage_types
             )
             if not valid_origin or not premises or any(premise not in evidence for premise in premises):
                 untrusted = True
                 continue
             candidates.add(values)
         return candidates, untrusted
+
+    @staticmethod
+    def _is_cp_to_gt_relay(lineage_types) -> bool:
+        """Trust Cp compositions through Gt-only relay hops, never arbitrary ancestry."""
+        cp_positions = [index for index, value in enumerate(lineage_types)
+                        if value == CP_CELL_TYPE]
+        return bool(cp_positions) and all(
+            value == GT_CELL_TYPE for value in lineage_types[cp_positions[-1] + 1:]
+        )
 
     @staticmethod
     def _has_engine_provenance(packet: Packet, expected_type: str | None = None) -> bool:
