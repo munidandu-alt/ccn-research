@@ -44,6 +44,11 @@ def compare(base, cand):
                 c["m5"] != b["cm_exact"]
                 or (b["control"] == "none" and c["m5"][1] != b["truth"])):
             i3 += 1
+    paired = [qid for qid, b in base_by_id.items()
+              if b["suite"] == "heldout" and b["law_status"] == "ACCEPTED"
+              and b["m5"][0] != "BUDGET_EXHAUSTED"]
+    p1_paired_base = sum(base_by_id[q]["m5_ops"] for q in paired) / len(paired)
+    p1_paired_cand = sum(cand_by_id[q]["m5_ops"] for q in paired) / len(paired)
     base_p1, n1 = p1(base)
     cand_p1, n2 = p1(cand)
     return {
@@ -54,6 +59,10 @@ def compare(base, cand):
                            for k, v in sorted(transitions.items())},
         "P1_base": round(base_p1, 1), "P1_cand": round(cand_p1, 1),
         "P1_ratio": round(base_p1 / cand_p1, 3), "P1_queries": (n1, n2),
+        "P1_paired_non_BE_base": round(p1_paired_base, 1),
+        "P1_paired_non_BE_cand": round(p1_paired_cand, 1),
+        "P1_paired_ratio": round(p1_paired_base / p1_paired_cand, 3),
+        "cp_search_ops_cand": sum(r.get("cp_search_ops", 0) for r in cand),
         "P2_base": sum(r["m5"][0] == "BUDGET_EXHAUSTED" for r in base),
         "P2_cand": sum(r["m5"][0] == "BUDGET_EXHAUSTED" for r in cand),
         "P3_ops_base": sum(r["m5_ops"] for r in base),

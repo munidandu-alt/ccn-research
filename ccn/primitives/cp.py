@@ -15,8 +15,12 @@ class _SearchBudgetExceeded(Exception):
     pass
 
 
-def _associative_completions(facts, domain_size, target, budget):
-    """Return all target values compatible with an associative completion."""
+def _associative_completions(facts, domain_size, target, budget, candidates=None):
+    """Return target values compatible with an associative completion.
+
+    Stops after the second supported value (enough for AMBIGUOUS). ``candidates``
+    restricts the values tried (default: all), for split-search experiments.
+    """
     operations = 0
 
     def charge(amount=1):
@@ -88,7 +92,7 @@ def _associative_completions(facts, domain_size, target, budget):
             for a in range(domain_size) for b in range(domain_size)}
     for key, value in facts.items():
         base[key] = {value}
-    for candidate in range(domain_size):
+    for candidate in (range(domain_size) if candidates is None else candidates):
         before = operations
         domains = {key: set(values) for key, values in base.items()}
         domains[target] = {candidate}
@@ -96,6 +100,10 @@ def _associative_completions(facts, domain_size, target, budget):
         trace.append((candidate, operations - before, int(result)))
         if result:
             completions.append(candidate)
+            if len(completions) > 1:
+                # Two supported values already make the query AMBIGUOUS; Cp
+                # emits no proof (and so no trace) for an ambiguous result.
+                break
     return tuple(completions), tuple(trace), operations
 
 

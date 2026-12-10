@@ -142,3 +142,25 @@ P2 improves. Otherwise it is **reverted** and logged.
   overhead of the worklist). Tests: 1,326 + 98 new pass.
 - Example, S r32 seed 0 query 2: Cp search 13,766 → 3,420 ops.
 - Decision: kept (P2 improved, invariant holds).
+
+### Cycle 3: stop the candidate loop at the second supported value — KEPT
+
+- Hypothesis: most remaining S exhaustions are `AMBIGUOUS` queries where Cp keeps
+  searching after two values are already supported (e.g. supported values {0,2,3,5,7}
+  with ~4,000 ops each). Two supported values already determine `AMBIGUOUS`, and Cp emits
+  no proof or trace for an ambiguous result, so stopping there changes no output.
+- Change: `_associative_completions` breaks after the second supported candidate; a
+  unique answer still searches all 8 candidates and keeps its full trace for Ev. The
+  equivalence test now checks `values == reference[:2]` and the full trace when unique.
+  (Also adds an optional `candidates` argument, default all values, used by H-split.)
+- Delta (dev seeds 0–9): **I1/I2/I3 hold** (hash identical). P2 **108 → 34**
+  (cumulative: 292 `AMBIGUOUS` = `cm_exact`, 17 `ANSWER` = `cm_exact` = truth, 34 still
+  `BUDGET_EXHAUSTED`). Tests 1,424 pass.
+- Cost finding: P1 does not move (17,366.1 → 17,362.2; on queries non-BE in both runs
+  18,077.5 → 17,336.4, 1.04x). Cp search is now 14.6M of 279.8M grid operations (5%).
+  On an accepted D4 r32 query, Ev (9,638) and In (5,112) are ~90% of the 16,326 ops:
+  they charge per byte of evidence records, and Gt relays each of the 32 facts both as
+  `FACT` and inside `GATE_OPEN`, so In/Ev account ~65 records. That is the cost of the
+  evidence-gated verification path itself; reducing it means changing Gt/In/Ev or the
+  trust wiring, which this sprint's rules exclude. Recorded as M7 design input.
+- Decision: kept (P2 improved, invariant holds).

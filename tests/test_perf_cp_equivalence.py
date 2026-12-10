@@ -88,8 +88,11 @@ def test_completions_match_full_sweep_reference(kind, regime, seed, facts, targe
     except _SearchBudgetExceeded:
         pytest.skip("reference exceeds test budget")
     values, trace, operations = _associative_completions(facts, 8, target, budget)
-    assert values == expected
-    assert tuple(item[0] for item in trace) == tuple(range(8))
+    # Since cycle 3 the search stops at the second supported value: the
+    # ambiguity verdict is unchanged and a unique value keeps its full trace.
+    assert values == expected[:2]
+    if len(expected) <= 1:
+        assert tuple(item[0] for item in trace) == tuple(range(8))
     assert tuple(item[0] for item in trace if item[2]) == values
     assert operations >= sum(item[1] for item in trace)
 
@@ -100,7 +103,7 @@ def test_contradictory_facts_have_no_completion():
                   if (a, b) not in facts and a > 3 and b > 3})
     expected = _reference_completions(facts, 8, (2, 3), 10_000_000)
     values, _, _ = _associative_completions(facts, 8, (2, 3), 10_000_000)
-    assert values == expected
+    assert values == expected[:2]
 
 
 def test_budget_still_enforced():
