@@ -71,6 +71,8 @@ Accuracy is the fraction of correct pair predictions (abstentions count as incor
 | R | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
 | R | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
 
+S's 0.425 before phase two is 136/320 correct answers with 0 wrong; the remainder is 176 BUDGET_EXHAUSTED and 8 AMBIGUOUS (the known S budget limitation).
+
 Old-task retention is **1.000 in all 60 M4 cases and all 60 M5 cases** (seeds 0–9 × six worlds). After phase one, M5 answers all withheld phase-two pairs in D4/C8/Q8/Z2^3, averages 0.425 in S, and abstains in R. M4 abstains on all phase-two pairs before their training. After phase two, both models score 1.000 on those pairs in all six worlds.
 
 ### First accepted regime
