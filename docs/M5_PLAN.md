@@ -104,7 +104,9 @@ Also rerun M1's `E_unseen_pairs` suite with the exact `build_heldout_split` gene
 
 The training protocol is fixed: observations enter Store only through the M2.1 episode and post-episode feedback path; Ev receives law evidence only as aggregated `LAW_OBSERVATION` feedback from those same presented training rows. Test queries and labels never enter Store or the hypothesis evidence. No law inferred from test queries may influence another test query. Construct a fresh M5 engine and law record for every world/seed/regime/noise case via `M5CCNMicroBenchmark.new_case`; do not carry Store, Ev, Gt, or cached-answer state across independent cases. In the continual protocol, construct an independent model instance for each comparator/model; only that instance carries its own state from phase one into phase two.
 
-The current law-answer cache on `M5CCNMicroBenchmark` is versioning scaffolding only. Step 3 must exercise actual law-backed predictions through the CCN network, cache those predictions, retract the law, and verify that no cached answer from the old version is returned.
+Step 3 exercised real law-backed predictions through the CCN network and verified retraction through a subsequent network query. No harness answer cache is used. Before each held-out completion retrieval, the current Gt law status must be ACCEPTED; PENDING, REJECTED, RETRACTED, INCONSISTENT, or unavailable status returns UNKNOWN without broadcasting FACT_QUERY to the Store shards. In noisy mode, the completion broadcast emits only facts resolved by the law-evidence support rule (support at least `ceil(n/2)` and margin at least `ceil(3n/16)`); unresolved Store-majority facts remain available to ordinary seen-pair lookup but are excluded from Cp completion.
+
+The optional propagation-first candidate pruning was not implemented. The bounded completion search can therefore exhaust its per-query budget: on S, regime 32, seed 0, it returns BUDGET_EXHAUSTED on 13/32 held-out queries, while Constraint-majority answers within its own per-query 20,000-operation budget. This limitation must be reported in Step 4.
 
 ### Near-associative controls
 

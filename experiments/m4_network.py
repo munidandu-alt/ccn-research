@@ -56,6 +56,7 @@ class M4Store(St):
     direct_result_target: str = ""
     chain_target: str = "cp0"
     store_shards: tuple[str, ...] = tuple(f"st{i}" for i in range(8))
+    law_evidence_resolution: bool = False
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -120,6 +121,15 @@ class M4Store(St):
                                             in support.items() if stored_key == fact_key)
                         best = max(count for _, count in candidates)
                         winners = [value for value, count in candidates if count == best]
+                        runner_up = max((count for value, count in candidates
+                                         if value != winners[0]), default=0) if len(winners) == 1 else best
+                        if self.law_evidence_resolution:
+                            total = sum(count for _, count in candidates)
+                            min_support = (total + 1) // 2
+                            min_margin = (3 * total + 15) // 16
+                            if (len(winners) != 1 or best < min_support
+                                    or best - runner_up < min_margin):
+                                continue
                         if len(winners) == 1:
                             outputs.append(Packet(self.cell_id, self.chain_target,
                                                   SignalKind.FACT.value,
@@ -322,6 +332,7 @@ class CCNMicroBenchmark:
                 f"st{i}", composer, capacity=self.store_capacity,
                 matcher_target=matcher, direct_result_target=f"ev{lane}",
                 chain_target=chain_target,
+                law_evidence_resolution=self.law_mode == "noisy",
             ))
         if self._use("Cp"):
             for i in range(6):

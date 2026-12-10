@@ -8,7 +8,7 @@ from ccn.primitives.law import (
 )
 from ccn.primitives.signals import (
     LawGateStatus, SignalKind, decode_law_proof, encode_composition_proof,
-    encode_law_backed,
+    encode_law_backed, pair_key,
 )
 from ccn.types import PredictionStatus as S
 from experiments.m5_network import M5CCNMicroBenchmark
@@ -49,6 +49,33 @@ def test_heldout_pair_before_law_threshold_is_unknown():
     prediction = model.predict_pair(*heldout[0][:2])
     assert prediction.status is S.UNKNOWN
     assert prediction.predicate is None
+
+
+@pytest.mark.parametrize("case", ["pending", "rejected"])
+def test_nonaccepted_law_abstains_before_store_broadcast(case):
+    if case == "pending":
+        rows = tuple((a, b, value) for (a, b), value in
+                     list(world("D4", 0).items())[:4])
+        expected_status = PENDING
+    else:
+        rows = tuple((a, b, value) for (a, b), value in world("R", 0).items()
+                     if (a, b) != (7, 7))
+        expected_status = REJECTED
+
+    model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    model.fit(rows)
+    assert model.law_record.status == expected_status
+    result = model.predict_pair(7, 7)
+    assert result.status is S.UNKNOWN
+    abstention_ops = model.operations
+
+    broadcast_model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    broadcast_model.fit(rows)
+    engine = broadcast_model.engine
+    for store_id in range(8):
+        engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value)
+    _, broadcast_ops, _, _ = broadcast_model._drive()
+    assert abstention_ops < broadcast_ops
 
 
 def test_law_completion_ambiguous_abstains():
@@ -202,3 +229,30 @@ def test_noisy_evidence_requires_exactly_sixteen_repeats_per_pair():
     model.fit(((2, 3, 2),) * 16)
     assert model.law_record.fact_supports == ((2, 3, 2, 16),)
     assert model.law_record.status == PENDING
+
+
+def test_noisy_completion_excludes_store_majority_below_law_resolution_threshold():
+    rows = []
+    for a in range(8):
+        for b in range(8):
+            if (a, b) == (7, 7):
+                continue
+            if (a, b) == (0, 2):
+                rows.extend([(a, b, 0)] * 7 + [(a, b, 1)] * 6 + [(a, b, 2)] * 3)
+            else:
+                rows.extend([(a, b, a)] * 16)
+
+    model = M5CCNMicroBenchmark.new_case(law_mode="noisy")
+    model.fit(tuple(rows))
+    assert model.law_record.status == ACCEPTED
+    assert (0, 2, 0) not in model.law_record.resolved_facts
+
+    prediction = model.predict_pair(7, 7)
+    assert prediction.status is S.ANSWER
+    assert prediction.predicate == 7
+    key = pair_key(0, 2, 8)
+    assert not any(
+        packet.kind == SignalKind.FACT.value and packet.payload == (key, 0)
+        and packet.source == "st2"
+        for record in model.engine.causal_log for packet in record.emitted
+    )

@@ -265,6 +265,7 @@ class Ev:
         untrusted = False
         fact_ids = set()
         fact_keys = {}
+        fact_values = {}
         fact_domain_size = (self.law_domain_size if law_record is None
                             else law_record.domain_size)
         for kind_code, values, source, source_type, source_tick, emission_index, lineage, lineage_types in records:
@@ -284,6 +285,10 @@ class Ev:
             fact_ids.add(identifier)
             fact_keys[identifier] = (
                 values[0] // fact_domain_size, values[0] % fact_domain_size,
+            )
+            fact_values[identifier] = (
+                values[0] // fact_domain_size, values[0] % fact_domain_size,
+                values[1],
             )
         for record in records:
             kind_code, payload, source, source_type, source_tick, emission_index, lineage, lineage_types = record
@@ -308,6 +313,12 @@ class Ev:
                     identifier for identifier in fact_ids
                     if fact_keys.get(identifier) not in excluded
                 }
+                if law_record is not None and law_record.mode == "noisy":
+                    resolved = set(law_record.resolved_facts)
+                    expected_fact_ids = {
+                        identifier for identifier in expected_fact_ids
+                        if fact_values.get(identifier) in resolved
+                    }
                 trace_values = tuple(item[0] for item in trace)
                 supported = tuple(item[0] for item in trace if item[2] == 1)
                 valid_proof = (

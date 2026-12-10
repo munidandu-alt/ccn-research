@@ -5,7 +5,9 @@ from time import perf_counter
 
 from ccn.engine import RunStatus
 from ccn.primitives.law import LawRecord
-from ccn.primitives.signals import SignalKind, encode_law_backed, pair_key
+from ccn.primitives.signals import (
+    LawGateStatus, SignalKind, encode_law_backed, pair_key,
+)
 from ccn.types import PairPrediction, PredictionStatus as S
 from .m4_network import CCNMicroBenchmark
 
@@ -44,6 +46,20 @@ class M5CCNMicroBenchmark(CCNMicroBenchmark):
         drops_before = engine.dropped_messages
 
         status_ops, status_packets, status_ticks = self._request_law_status()
+        gate_state = engine.transient_state("gt0")
+        if len(gate_state) < 4 or gate_state[3] != int(LawGateStatus.ACCEPTED):
+            self.operations = status_ops
+            self.total_operations += self.operations
+            self.ticks += status_ticks
+            self.messages += status_packets
+            self.drops += engine.dropped_messages - drops_before
+            self.evaluation_ms += (perf_counter() - started) * 1000
+            self._record_trace_digest()
+            engine.end_episode()
+            engine.run_until_quiescent()
+            engine.begin_episode()
+            return PairPrediction(None, 0.0, S.UNKNOWN)
+
         for store_id in range(8):
             engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value)
         engine.inject(

@@ -308,6 +308,12 @@ class LawRecord:
     policy: EvidencePolicy = DEFAULT_EVIDENCE_POLICY
     policy_digest: str = DEFAULT_EVIDENCE_POLICY.digest
 
+    @property
+    def resolved_facts(self) -> tuple[tuple[int, int, int], ...]:
+        """Facts admitted by this record's clean/noisy law-evidence policy."""
+        resolved = _resolved_facts(self.fact_supports, self.mode, self.policy)
+        return tuple((a, b, value) for (a, b), value in sorted(resolved.items()))
+
     def to_state(self) -> tuple:
         check_state = tuple(
             (check.triple, check.keys, check.left_value, check.right_value)
