@@ -5,6 +5,7 @@ import argparse
 import csv
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
@@ -29,6 +30,8 @@ CLEAN_REGIMES = (4, 8, 16, 24, 32, 48, 56, 64)
 NOISY_REGIMES = (32, 56, 64)
 REPEATS = 16
 NOISE_LEVEL = 0.20
+V2_CALIBRATION_SEED_START = 1_000_000
+V2_DRY_RUN_SEED_START = 900_000
 
 
 def _conditions():
@@ -401,17 +404,544 @@ def run_registered_calibration(
     return thresholds, tuple(metrics)
 
 
+@dataclass(frozen=True, slots=True)
+class V2CalibrationCell:
+    """Compact v2 outcomes for one law/source/condition cell."""
+
+    law_id: str
+    source_id: str
+    condition_id: str
+    attempts: int
+    applicable_runs: int
+    not_applicable_runs: int
+    detectable_histogram: tuple[tuple[int, int, int], ...]
+    undetectable_histogram: tuple[tuple[int, int, int], ...]
+    attempt_cap_reached: bool
+    seed_start: int
+    seed_end: int
+
+    @property
+    def detectable_runs(self) -> int:
+        return sum(n for _checks, _violations, n in self.detectable_histogram)
+
+    @property
+    def undetectable_runs(self) -> int:
+        return sum(n for _checks, _violations, n in self.undetectable_histogram)
+
+    @property
+    def is_not_applicable(self) -> bool:
+        return self.applicable_runs == 0
+
+
+def _v2_source_specs():
+    """Return the 64 unique source instances with their generating laws."""
+    specs = tuple(
+        (candidate, source)
+        for candidate in M6_CANDIDATES
+        for source in structured_null_sources(candidate)
+    )
+    ids = tuple(source.source_id for _candidate, source in specs)
+    if len(specs) != 64 or len(set(ids)) != 64:
+        raise ValueError("M6 v2 expects exactly 64 uniquely named structured sources")
+    return tuple(sorted(specs, key=lambda item: item[1].source_id))
+
+
+def _v2_law_detectable(candidate, parent_law_holds, changed_keys, table, facts):
+    """Apply v2's parent-aware, law-specific observability rule."""
+    if not parent_law_holds:
+        return True
+    changed_keys = set(changed_keys)
+    return any(
+        key in changed_keys and facts.get(key) == table[key]
+        for check in candidate.enumerate_checks(facts, 8)
+        for key in check.fact_keys
+    )
+
+
+def _v2_estimand(cell: V2CalibrationCell, *, detectable_target: int):
+    if cell.is_not_applicable:
+        return "not-applicable"
+    return calibration_estimand(
+        cell.detectable_runs, cell.attempts, cell.attempt_cap_reached,
+        minimum_runs=detectable_target,
+    )
+
+
+def _run_source_v2(task):
+    """Generate one table per seed and evaluate all 21 laws on that table."""
+    generator_candidate, source, detectable_target, attempt_cap, seed_start, conditions = task
+    states = {
+        (candidate.law_id, condition): {
+            "attempts": 0,
+            "applicable": 0,
+            "not_applicable": 0,
+            "detectable": Counter(),
+            "undetectable": Counter(),
+        }
+        for candidate in M6_CANDIDATES for condition in conditions
+    }
+
+    for seed in range(seed_start, seed_start + attempt_cap):
+        active_conditions = tuple(
+            condition for condition in conditions
+            if any(
+                states[(candidate.law_id, condition)]["attempts"] < attempt_cap
+                and sum(states[(candidate.law_id, condition)]["detectable"].values())
+                < detectable_target
+                for candidate in M6_CANDIDATES
+            )
+        )
+        if not active_conditions:
+            break
+
+        generated = source.generate(generator_candidate, seed)
+        table = generated.as_mapping()
+        parent = generated.parent_mapping()
+        table_truth = {candidate.law_id: law_holds(table, candidate)
+                       for candidate in M6_CANDIDATES}
+        parent_truth = {candidate.law_id: law_holds(parent, candidate)
+                        for candidate in M6_CANDIDATES}
+
+        for condition in active_conditions:
+            regime, noise, mode = condition
+            train, _held_out = split(table, seed, regime)
+            observed = observations(train, seed, repeats=REPEATS, noise=noise)
+            facts = _resolved_facts(
+                _support_rows(observed), mode, DEFAULT_EVIDENCE_POLICY,
+            )
+            for candidate in M6_CANDIDATES:
+                state = states[(candidate.law_id, condition)]
+                detected_so_far = sum(state["detectable"].values())
+                if state["attempts"] >= attempt_cap or detected_so_far >= detectable_target:
+                    continue
+                state["attempts"] += 1
+                if table_truth[candidate.law_id]:
+                    state["not_applicable"] += 1
+                    continue
+
+                state["applicable"] += 1
+                checks = candidate.enumerate_checks(facts, 8)
+                independent_count = len(independent_checks(checks))
+                violation_count = sum(check.violates for check in checks)
+                detectable = _v2_law_detectable(
+                    candidate, parent_truth[candidate.law_id],
+                    generated.changed_keys, table, facts,
+                )
+                histogram = state["detectable" if detectable else "undetectable"]
+                histogram[(independent_count, violation_count)] += 1
+
+    cells = []
+    rows = []
+    for candidate in M6_CANDIDATES:
+        for condition in conditions:
+            regime, noise, mode = condition
+            state = states[(candidate.law_id, condition)]
+            attempts = state["attempts"]
+            detectable_runs = sum(state["detectable"].values())
+            cells.append(V2CalibrationCell(
+                law_id=candidate.law_id,
+                source_id=source.source_id,
+                condition_id=f"{source.source_id}|r{regime}|noise-{noise:.2f}|{mode}",
+                attempts=attempts,
+                applicable_runs=state["applicable"],
+                not_applicable_runs=state["not_applicable"],
+                detectable_histogram=tuple(
+                    (*key, count) for key, count in sorted(state["detectable"].items())
+                ),
+                undetectable_histogram=tuple(
+                    (*key, count) for key, count in sorted(state["undetectable"].items())
+                ),
+                attempt_cap_reached=(attempts >= attempt_cap
+                                     and detectable_runs < detectable_target),
+                seed_start=seed_start,
+                seed_end=seed_start + attempts - 1,
+            ))
+    return source.source_id, tuple(cells)
+
+
+def _v2_cell_false_accepts(cell: V2CalibrationCell, k_l: int, *, detectable=True):
+    histogram = (cell.detectable_histogram if detectable
+                 else cell.undetectable_histogram)
+    return sum(count for independent_count, violations, count in histogram
+               if independent_count >= k_l and violations == 0)
+
+
+def _select_v2_k_l_table(cells, *, detectable_target=CALIBRATION_RUNS,
+                         per_law_alpha=M6_PER_LAW_ALPHA):
+    """Select each law's empirical threshold over every applicable source cell."""
+    by_law = {candidate.law_id: [] for candidate in M6_CANDIDATES}
+    for cell in cells:
+        by_law[cell.law_id].append(cell)
+
+    selected = {}
+    bindings = {}
+    digest_rows = []
+    for candidate in M6_CANDIDATES:
+        law_cells = sorted(by_law[candidate.law_id],
+                           key=lambda cell: (cell.source_id, cell.condition_id))
+        applicable = [cell for cell in law_cells if not cell.is_not_applicable]
+        for cell in law_cells:
+            digest_rows.append((
+                cell.law_id, cell.source_id, cell.condition_id, cell.attempts,
+                cell.applicable_runs, cell.not_applicable_runs,
+                cell.detectable_histogram, cell.undetectable_histogram,
+                cell.attempt_cap_reached,
+            ))
+        if not applicable:
+            selected[candidate.law_id] = None
+            bindings[candidate.law_id] = ("", "")
+            continue
+        if any(_v2_estimand(cell, detectable_target=detectable_target) is None
+               for cell in applicable):
+            selected[candidate.law_id] = None
+            bindings[candidate.law_id] = ("", "")
+            continue
+
+        max_checks = max(
+            (n_checks for cell in applicable
+             for n_checks, _violations, _count in cell.detectable_histogram),
+            default=0,
+        )
+        tested_ks = {M6_MIN_CHECKS, max_checks + 1}
+        for cell in applicable:
+            tested_ks.update(
+                n_checks + delta
+                for n_checks, _violations, _count in cell.detectable_histogram
+                if n_checks >= M6_MIN_CHECKS
+                for delta in (0, 1)
+            )
+
+        chosen = None
+        for k_l in sorted(tested_ks):
+            if k_l < M6_MIN_CHECKS:
+                continue
+            passes = True
+            for cell in applicable:
+                hits = _v2_cell_false_accepts(cell, k_l, detectable=True)
+                estimand = _v2_estimand(cell, detectable_target=detectable_target)
+                denominator = (cell.detectable_runs if estimand == "conditional"
+                              else cell.attempts)
+                if not denominator or clopper_pearson_upper(hits, denominator) > per_law_alpha:
+                    passes = False
+                    break
+            if passes:
+                chosen = k_l
+                break
+        selected[candidate.law_id] = chosen
+        if chosen is None:
+            bindings[candidate.law_id] = ("", "")
+        else:
+            def cell_bound(cell):
+                hits = _v2_cell_false_accepts(cell, chosen, detectable=True)
+                estimand = _v2_estimand(cell, detectable_target=detectable_target)
+                denominator = (cell.detectable_runs if estimand == "conditional"
+                              else cell.attempts)
+                return clopper_pearson_upper(hits, denominator)
+            binding_cell = min(
+                applicable,
+                key=lambda cell: (-cell_bound(cell), cell.source_id, cell.condition_id),
+            )
+            bindings[candidate.law_id] = (
+                binding_cell.source_id, binding_cell.condition_id,
+            )
+
+    calibration_digest = sha256(json.dumps(digest_rows, separators=(",", ":"))
+                                 .encode("utf-8")).hexdigest()
+    return FrozenKTable.from_mapping(selected, calibration_digest), bindings
+
+
+def _v2_cell_metrics_row(cell, k_l, binding, *, detectable_target):
+    estimand = _v2_estimand(cell, detectable_target=detectable_target)
+    detected_counts = [
+        (checks, count) for checks, _violations, count in cell.detectable_histogram
+    ]
+    if detected_counts:
+        n_detect = sum(count for _checks, count in detected_counts)
+        min_checks = min(checks for checks, _count in detected_counts)
+        max_checks = max(checks for checks, _count in detected_counts)
+        mean_checks = sum(checks * count for checks, count in detected_counts) / n_detect
+    else:
+        min_checks = mean_checks = max_checks = 0
+    if k_l is None:
+        detect_hits = undetect_hits = upper = None
+    else:
+        detect_hits = _v2_cell_false_accepts(cell, k_l, detectable=True)
+        undetect_hits = _v2_cell_false_accepts(cell, k_l, detectable=False)
+        denominator = (cell.detectable_runs if estimand == "conditional"
+                       else cell.attempts)
+        upper = clopper_pearson_upper(detect_hits, denominator) if denominator else None
+    parts = cell.condition_id.split("|")
+    return {
+        "law_id": cell.law_id,
+        "source": cell.source_id,
+        "condition_id": cell.condition_id,
+        "regime": parts[1][1:],
+        "noise": parts[2].split("-", 1)[1],
+        "mode": parts[3],
+        "attempts": cell.attempts,
+        "attempt_cap_reached": cell.attempt_cap_reached,
+        "cell_status": "not-applicable" if cell.is_not_applicable else "applicable",
+        "estimand": estimand,
+        "applicable_runs": cell.applicable_runs,
+        "not_applicable_runs": cell.not_applicable_runs,
+        "detectable_runs": cell.detectable_runs,
+        "undetectable_runs": cell.undetectable_runs,
+        "independent_min_detectable": min_checks,
+        "independent_mean_detectable": mean_checks,
+        "independent_max_detectable": max_checks,
+        "detectable_false_accepts_at_k_l": detect_hits,
+        "detectable_cp_upper_95_at_k_l": upper,
+        "undetectable_acceptances_at_k_l": undetect_hits,
+        "k_l": k_l,
+        "binding_source": binding[0],
+        "binding_condition": binding[1],
+        "seed_start": cell.seed_start,
+        "seed_end": cell.seed_end,
+    }
+
+
+def _run_source_family_v2(task):
+    """Measure cross-law family error using v2's per-law detectability."""
+    generator_candidate, source, thresholds, detectable_target, attempt_cap, seed_start, conditions = task
+    rows = []
+    for condition in conditions:
+        regime, noise, mode = condition
+        attempts = detectable_runs = undetectable_runs = 0
+        detectable_hits = untouched_hits = 0
+        seed = seed_start
+        while detectable_runs < detectable_target and attempts < attempt_cap:
+            generated = source.generate(generator_candidate, seed)
+            table = generated.as_mapping()
+            parent = generated.parent_mapping()
+            table_truth = {candidate.law_id: law_holds(table, candidate)
+                           for candidate in M6_CANDIDATES}
+            parent_truth = {candidate.law_id: law_holds(parent, candidate)
+                            for candidate in M6_CANDIDATES}
+            train, _held_out = split(table, seed, regime)
+            observed = observations(train, seed, repeats=REPEATS, noise=noise)
+            facts = _resolved_facts(
+                _support_rows(observed), mode, DEFAULT_EVIDENCE_POLICY,
+            )
+            family_detectable = family_hit = untouched_hit = False
+            for candidate in M6_CANDIDATES:
+                if table_truth[candidate.law_id]:
+                    continue
+                detectable = _v2_law_detectable(
+                    candidate, parent_truth[candidate.law_id],
+                    generated.changed_keys, table, facts,
+                )
+                family_detectable |= detectable
+                k_l = thresholds.get(candidate.law_id)
+                if k_l is None:
+                    continue
+                checks = candidate.enumerate_checks(facts, 8)
+                accepted = (
+                    len(independent_checks(checks)) >= max(M6_MIN_CHECKS, k_l)
+                    and not any(check.violates for check in checks)
+                )
+                if accepted and detectable:
+                    family_hit = True
+                elif accepted:
+                    untouched_hit = True
+            attempts += 1
+            if family_detectable:
+                detectable_runs += 1
+                detectable_hits += int(family_hit)
+            else:
+                undetectable_runs += 1
+            untouched_hits += int(untouched_hit)
+            seed += 1
+
+        capped = attempts >= attempt_cap and detectable_runs < detectable_target
+        if detectable_runs >= detectable_target:
+            estimand = "conditional"
+            denominator = detectable_runs
+        elif capped:
+            estimand = "per-attempt-capped"
+            denominator = attempts
+        else:
+            estimand = None
+            denominator = attempts
+        upper = (clopper_pearson_upper(detectable_hits, denominator)
+                 if denominator else None)
+        rows.append({
+            "source": source.source_id,
+            "regime": regime,
+            "noise": noise,
+            "mode": mode,
+            "attempts": attempts,
+            "attempt_cap": attempt_cap,
+            "attempt_cap_reached": capped,
+            "estimand": estimand,
+            "detectable_runs": detectable_runs,
+            "undetectable_runs": undetectable_runs,
+            "family_false_accepts_detectable": detectable_hits,
+            "family_cp_upper_95": upper,
+            "family_alpha": M6_FAMILY_ALPHA,
+            "passes_fwer": estimand is not None and upper is not None
+                           and upper <= M6_FAMILY_ALPHA,
+            "untouched_family_false_accepts": untouched_hits,
+            "untouched_family_acceptance_rate_per_attempt": (
+                untouched_hits / attempts if attempts else None
+            ),
+            "seed_start": seed_start,
+            "seed_end": seed - 1,
+        })
+    return source.source_id, tuple(rows)
+
+
+def run_v2_calibration(
+    output_dir: str | Path | None = "results/m6_calibration_v2", *,
+    workers: int | None = None, detectable_target: int = CALIBRATION_RUNS,
+    attempt_cap: int = CALIBRATION_ATTEMPT_CAP,
+    seed_start: int = V2_CALIBRATION_SEED_START,
+):
+    """Run cross-law v2 calibration; ``output_dir=None`` discards dry-run outputs."""
+    if workers is None:
+        workers = max(1, (os.cpu_count() or 1) // 2)
+    if (not isinstance(workers, int) or isinstance(workers, bool) or workers < 1
+            or not isinstance(detectable_target, int) or isinstance(detectable_target, bool)
+            or detectable_target < 1 or not isinstance(attempt_cap, int)
+            or isinstance(attempt_cap, bool) or attempt_cap < 1
+            or not isinstance(seed_start, int) or isinstance(seed_start, bool)
+            or seed_start < 0):
+        raise ValueError("invalid v2 calibration parameters")
+    conditions = tuple(_conditions())
+    specs = _v2_source_specs()
+    main_tasks = tuple(
+        (candidate, source, detectable_target, attempt_cap, seed_start, conditions)
+        for candidate, source in specs
+    )
+    with ProcessPoolExecutor(max_workers=min(workers, len(main_tasks))) as pool:
+        main_results = list(pool.map(_run_source_v2, main_tasks))
+    cells = sorted(
+        (cell for _source_id, source_cells in main_results for cell in source_cells),
+        key=lambda cell: (cell.law_id, cell.source_id, cell.condition_id),
+    )
+    thresholds, bindings = _select_v2_k_l_table(
+        cells, detectable_target=detectable_target,
+    )
+
+    metric_rows = []
+    threshold_rows = []
+    for cell in cells:
+        k_l = thresholds.get(cell.law_id)
+        binding = bindings[cell.law_id]
+        metric_rows.append(_v2_cell_metrics_row(
+            cell, k_l, binding, detectable_target=detectable_target,
+        ))
+        if cell.is_not_applicable:
+            threshold_rows.append({
+                "law_id": cell.law_id,
+                "source": cell.source_id,
+                "condition_id": cell.condition_id,
+                "estimand": "not-applicable",
+                "k_tested": "",
+                "attempts": cell.attempts,
+                "detectable_runs": 0,
+                "false_accepts": 0,
+                "cp_upper_95": "",
+                "per_law_alpha": M6_PER_LAW_ALPHA,
+                "passes": "excluded",
+            })
+            continue
+        estimand = _v2_estimand(cell, detectable_target=detectable_target)
+        denominator = (cell.detectable_runs if estimand == "conditional"
+                       else cell.attempts)
+        tested_ks = {M6_MIN_CHECKS}
+        max_checks = max((n for n, _v, _count in cell.detectable_histogram), default=0)
+        tested_ks.add(max_checks + 1)
+        tested_ks.update(n + d for n, _v, _count in cell.detectable_histogram
+                         if n >= M6_MIN_CHECKS for d in (0, 1))
+        for k_tested in sorted(tested_ks):
+            hits = _v2_cell_false_accepts(cell, k_tested, detectable=True)
+            upper = clopper_pearson_upper(hits, denominator) if denominator else None
+            threshold_rows.append({
+                "law_id": cell.law_id,
+                "source": cell.source_id,
+                "condition_id": cell.condition_id,
+                "estimand": estimand,
+                "k_tested": k_tested,
+                "attempts": cell.attempts,
+                "detectable_runs": cell.detectable_runs,
+                "false_accepts": hits,
+                "cp_upper_95": upper,
+                "per_law_alpha": M6_PER_LAW_ALPHA,
+                "passes": upper is not None and upper <= M6_PER_LAW_ALPHA,
+            })
+
+    family_tasks = tuple(
+        (candidate, source, thresholds, detectable_target, attempt_cap,
+         seed_start, conditions)
+        for candidate, source in specs
+    )
+    with ProcessPoolExecutor(max_workers=min(workers, len(family_tasks))) as pool:
+        family_results = list(pool.map(_run_source_family_v2, family_tasks))
+    family_rows = sorted(
+        (row for _source_id, rows in family_results for row in rows),
+        key=lambda row: (row["source"], row["regime"], row["noise"]),
+    )
+
+    k_rows = []
+    for candidate in M6_CANDIDATES:
+        binding_source, binding_condition = bindings[candidate.law_id]
+        k_rows.append({
+            "law_id": candidate.law_id,
+            "k_l": thresholds.get(candidate.law_id),
+            "binding_source": binding_source,
+            "binding_condition": binding_condition,
+            "calibration_digest": thresholds.calibration_digest,
+            "threshold_digest": thresholds.digest,
+        })
+    if output_dir is not None:
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+        _write_csv(output_path / "m6_structured_calibration_v2.csv", metric_rows)
+        _write_csv(output_path / "m6_calibration_thresholds_v2.csv", threshold_rows)
+        _write_csv(output_path / "m6_structured_fwer_v2.csv", family_rows)
+        _write_csv(output_path / "m6_k_l_v2.csv", k_rows)
+    return thresholds, tuple(metric_rows), tuple(family_rows)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true",
                         help="run all conditions until each has 10,000 detectable trials")
+    parser.add_argument("--run-v2", action="store_true",
+                        help="run registered cross-law v2 calibration")
+    parser.add_argument("--dry-run-v2", action="store_true",
+                        help="run v2 timing-only calibration without writing outputs")
     parser.add_argument("--output-dir", default="results/m6_calibration")
+    parser.add_argument("--v2-output-dir", default="results/m6_calibration_v2")
     parser.add_argument("--workers", type=int, default=None,
                         help="source workers (default: half of reported logical CPUs)")
+    parser.add_argument("--runs", type=int, default=CALIBRATION_RUNS,
+                        help="detectable runs per v2 cell (default: registered 10,000)")
+    parser.add_argument("--attempt-cap", type=int, default=CALIBRATION_ATTEMPT_CAP,
+                        help="per-cell attempt cap for v2")
+    parser.add_argument("--seed-start", type=int, default=V2_CALIBRATION_SEED_START,
+                        help="first seed for v2 (timing dry-run uses 900,000+)")
     args = parser.parse_args()
-    if not args.run:
-        parser.error("pass --run to execute the registered 10,000-seed calibration")
-    run_registered_calibration(args.output_dir, workers=args.workers)
+    modes = sum((args.run, args.run_v2, args.dry_run_v2))
+    if modes != 1:
+        parser.error("pass exactly one of --run, --run-v2, or --dry-run-v2")
+    if (args.dry_run_v2
+            and (args.seed_start < V2_DRY_RUN_SEED_START
+                 or args.seed_start + args.attempt_cap > V2_CALIBRATION_SEED_START)):
+        parser.error("v2 timing dry-run seeds must stay in [900000, 1000000)")
+    if args.run:
+        run_registered_calibration(args.output_dir, workers=args.workers)
+    elif args.run_v2:
+        run_v2_calibration(
+            args.v2_output_dir, workers=args.workers,
+            detectable_target=args.runs, attempt_cap=args.attempt_cap,
+            seed_start=args.seed_start,
+        )
+    else:
+        run_v2_calibration(
+            None, workers=args.workers, detectable_target=args.runs,
+            attempt_cap=args.attempt_cap, seed_start=args.seed_start,
+        )
 
 
 if __name__ == "__main__":
