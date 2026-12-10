@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import sys
 import statistics
 
 from ccn.primitives.hypothesis import M6_CANDIDATES, independent_checks
@@ -31,6 +32,7 @@ NOISY_REGIMES = (32, 56, 64)
 REPEATS = 16
 NOISE_LEVEL = 0.20
 V2_CALIBRATION_SEED_START = 1_000_000
+V2_FAMILY_SEED_START = 2_000_000
 V2_DRY_RUN_SEED_START = 900_000
 
 
@@ -589,12 +591,18 @@ def _select_v2_k_l_table(cells, *, detectable_target=CALIBRATION_RUNS,
             ))
         if not applicable:
             selected[candidate.law_id] = None
-            bindings[candidate.law_id] = ("", "")
+            bindings[candidate.law_id] = {
+                "source": "", "condition": "", "reason": "no-applicable-cells",
+                "k_failed": "", "hits": "", "denominator": "", "upper": "",
+            }
             continue
         if any(_v2_estimand(cell, detectable_target=detectable_target) is None
                for cell in applicable):
             selected[candidate.law_id] = None
-            bindings[candidate.law_id] = ("", "")
+            bindings[candidate.law_id] = {
+                "source": "", "condition": "", "reason": "unestimable-cell",
+                "k_failed": "", "hits": "", "denominator": "", "upper": "",
+            }
             continue
 
         max_checks = max(
@@ -628,22 +636,48 @@ def _select_v2_k_l_table(cells, *, detectable_target=CALIBRATION_RUNS,
                 chosen = k_l
                 break
         selected[candidate.law_id] = chosen
-        if chosen is None:
-            bindings[candidate.law_id] = ("", "")
+        if chosen == M6_MIN_CHECKS:
+            bindings[candidate.law_id] = {
+                "source": "", "condition": "", "reason": "floor",
+                "k_failed": "", "hits": "", "denominator": "", "upper": "",
+            }
+        elif chosen is None:
+            bindings[candidate.law_id] = {
+                "source": "", "condition": "", "reason": "no-passing-k",
+                "k_failed": "", "hits": "", "denominator": "", "upper": "",
+            }
         else:
-            def cell_bound(cell):
-                hits = _v2_cell_false_accepts(cell, chosen, detectable=True)
+            failed_ks = [k for k in tested_ks if k < chosen]
+            k_failed = max(failed_ks)
+
+            def cell_stats(cell):
+                hits = _v2_cell_false_accepts(cell, k_failed, detectable=True)
                 estimand = _v2_estimand(cell, detectable_target=detectable_target)
                 denominator = (cell.detectable_runs if estimand == "conditional"
                               else cell.attempts)
-                return clopper_pearson_upper(hits, denominator)
+                upper = clopper_pearson_upper(hits, denominator) if denominator else 0.0
+                return hits, denominator, upper
+
+            failing_cells = [
+                cell for cell in applicable
+                if cell_stats(cell)[2] > per_law_alpha
+            ]
+            if not failing_cells:
+                raise AssertionError("selected k_L has no failing predecessor cell")
             binding_cell = min(
-                applicable,
-                key=lambda cell: (-cell_bound(cell), cell.source_id, cell.condition_id),
+                failing_cells,
+                key=lambda cell: (-cell_stats(cell)[2], cell.source_id, cell.condition_id),
             )
-            bindings[candidate.law_id] = (
-                binding_cell.source_id, binding_cell.condition_id,
-            )
+            hits, denominator, upper = cell_stats(binding_cell)
+            bindings[candidate.law_id] = {
+                "source": binding_cell.source_id,
+                "condition": binding_cell.condition_id,
+                "reason": "largest-failing-k-below-threshold",
+                "k_failed": k_failed,
+                "hits": hits,
+                "denominator": denominator,
+                "upper": upper,
+            }
 
     calibration_digest = sha256(json.dumps(digest_rows, separators=(",", ":"))
                                  .encode("utf-8")).hexdigest()
@@ -693,8 +727,13 @@ def _v2_cell_metrics_row(cell, k_l, binding, *, detectable_target):
         "detectable_cp_upper_95_at_k_l": upper,
         "undetectable_acceptances_at_k_l": undetect_hits,
         "k_l": k_l,
-        "binding_source": binding[0],
-        "binding_condition": binding[1],
+        "binding_source": binding["source"],
+        "binding_condition": binding["condition"],
+        "binding_reason": binding["reason"],
+        "binding_k_failed": binding["k_failed"],
+        "binding_hits": binding["hits"],
+        "binding_denominator": binding["denominator"],
+        "binding_upper_95": binding["upper"],
         "seed_start": cell.seed_start,
         "seed_end": cell.seed_end,
     }
@@ -786,8 +825,41 @@ def _run_source_family_v2(task):
             ),
             "seed_start": seed_start,
             "seed_end": seed - 1,
+            "family_seed_start": seed_start,
+            "family_seed_end": seed - 1,
         })
     return source.source_id, tuple(rows)
+
+
+def _v2_k_l_rows(thresholds, bindings):
+    rows = []
+    for candidate in M6_CANDIDATES:
+        binding = bindings[candidate.law_id]
+        rows.append({
+            "law_id": candidate.law_id,
+            "k_l": thresholds.get(candidate.law_id),
+            "binding_source": binding["source"],
+            "binding_condition": binding["condition"],
+            "binding_reason": binding["reason"],
+            "binding_k_failed": binding["k_failed"],
+            "binding_hits": binding["hits"],
+            "binding_denominator": binding["denominator"],
+            "binding_upper_95": binding["upper"],
+            "registered_detectable_runs": CALIBRATION_RUNS,
+            "registered_attempt_cap": CALIBRATION_ATTEMPT_CAP,
+            "registered_selection_seed_start": V2_CALIBRATION_SEED_START,
+            "registered_selection_seed_end_exclusive": (
+                V2_CALIBRATION_SEED_START + CALIBRATION_ATTEMPT_CAP
+            ),
+            "registered_family_seed_start": V2_FAMILY_SEED_START,
+            "registered_family_seed_end_exclusive": (
+                V2_FAMILY_SEED_START + CALIBRATION_ATTEMPT_CAP
+            ),
+            "registered_family_attempt_cap": CALIBRATION_ATTEMPT_CAP,
+            "calibration_digest": thresholds.calibration_digest,
+            "threshold_digest": thresholds.digest,
+        })
+    return rows
 
 
 def run_v2_calibration(
@@ -795,6 +867,7 @@ def run_v2_calibration(
     workers: int | None = None, detectable_target: int = CALIBRATION_RUNS,
     attempt_cap: int = CALIBRATION_ATTEMPT_CAP,
     seed_start: int = V2_CALIBRATION_SEED_START,
+    family_seed_start: int = V2_FAMILY_SEED_START,
 ):
     """Run cross-law v2 calibration; ``output_dir=None`` discards dry-run outputs."""
     if workers is None:
@@ -804,7 +877,8 @@ def run_v2_calibration(
             or detectable_target < 1 or not isinstance(attempt_cap, int)
             or isinstance(attempt_cap, bool) or attempt_cap < 1
             or not isinstance(seed_start, int) or isinstance(seed_start, bool)
-            or seed_start < 0):
+            or seed_start < 0 or not isinstance(family_seed_start, int)
+            or isinstance(family_seed_start, bool) or family_seed_start < 0):
         raise ValueError("invalid v2 calibration parameters")
     conditions = tuple(_conditions())
     specs = _v2_source_specs()
@@ -872,7 +946,7 @@ def run_v2_calibration(
 
     family_tasks = tuple(
         (candidate, source, thresholds, detectable_target, attempt_cap,
-         seed_start, conditions)
+         family_seed_start, conditions)
         for candidate, source in specs
     )
     with ProcessPoolExecutor(max_workers=min(workers, len(family_tasks))) as pool:
@@ -882,17 +956,7 @@ def run_v2_calibration(
         key=lambda row: (row["source"], row["regime"], row["noise"]),
     )
 
-    k_rows = []
-    for candidate in M6_CANDIDATES:
-        binding_source, binding_condition = bindings[candidate.law_id]
-        k_rows.append({
-            "law_id": candidate.law_id,
-            "k_l": thresholds.get(candidate.law_id),
-            "binding_source": binding_source,
-            "binding_condition": binding_condition,
-            "calibration_digest": thresholds.calibration_digest,
-            "threshold_digest": thresholds.digest,
-        })
+    k_rows = _v2_k_l_rows(thresholds, bindings)
     if output_dir is not None:
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
@@ -903,8 +967,8 @@ def run_v2_calibration(
     return thresholds, tuple(metric_rows), tuple(family_rows)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--run", action="store_true",
                         help="run all conditions until each has 10,000 detectable trials")
     parser.add_argument("--run-v2", action="store_true",
@@ -921,10 +985,17 @@ def main() -> None:
                         help="per-cell attempt cap for v2")
     parser.add_argument("--seed-start", type=int, default=V2_CALIBRATION_SEED_START,
                         help="first seed for v2 (timing dry-run uses 900,000+)")
-    args = parser.parse_args()
+    supplied_args = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(supplied_args)
     modes = sum((args.run, args.run_v2, args.dry_run_v2))
     if modes != 1:
         parser.error("pass exactly one of --run, --run-v2, or --dry-run-v2")
+    registered_overrides = ("--runs", "--attempt-cap", "--seed-start")
+    if args.run_v2 and any(
+        token == option or token.startswith(option + "=")
+        for token in supplied_args for option in registered_overrides
+    ):
+        parser.error("--run-v2 uses registered runs, cap, and seed ranges; overrides are not allowed")
     if (args.dry_run_v2
             and (args.seed_start < V2_DRY_RUN_SEED_START
                  or args.seed_start + args.attempt_cap > V2_CALIBRATION_SEED_START)):

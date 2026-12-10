@@ -4,8 +4,9 @@ from ccn.primitives.hypothesis import (
 )
 from ccn.primitives.m6_law import M6_PER_LAW_ALPHA
 from experiments.experiment_006_m6_calibration import (
-    V2CalibrationCell, _select_v2_k_l_table, _v2_cell_metrics_row,
-    _v2_estimand, _v2_law_detectable, _v2_source_specs,
+    V2_CALIBRATION_SEED_START, V2_FAMILY_SEED_START, V2CalibrationCell,
+    _run_source_family_v2, _select_v2_k_l_table, _v2_cell_metrics_row, _v2_k_l_rows,
+    _v2_estimand, _v2_law_detectable, _v2_source_specs, main,
 )
 from experiments.m6_structured_nulls import law_holds, structured_null_sources
 
@@ -124,7 +125,8 @@ def test_v2_not_applicable_cell_is_recorded_and_excluded_from_binding():
         bindings["ASSOCIATIVITY"], detectable_target=100,
     )
     assert row["cell_status"] == "not-applicable"
-    assert bindings["ASSOCIATIVITY"][0] == "applicable-source"
+    assert bindings["ASSOCIATIVITY"]["reason"] == "floor"
+    assert bindings["ASSOCIATIVITY"]["source"] == ""
 
 
 def test_v2_selects_single_key_threshold_empirically_not_at_fixed_floor():
@@ -145,3 +147,69 @@ def test_v2_selects_single_key_threshold_empirically_not_at_fixed_floor():
     assert thresholds.get(identity.law_id) == 5
     assert thresholds.get(identity.law_id) > 4
     assert M6_PER_LAW_ALPHA == 0.01 / 21
+
+
+def test_v2_binding_records_largest_failing_k_cell_and_floor_reason():
+    identity = IdentityLaw(4)
+    cells = []
+    for candidate in M6_CANDIDATES:
+        histogram = (
+            ((4, 0, 100), (5, 1, 100))
+            if candidate.law_id == identity.law_id
+            else ((4, 1, 200),)
+        )
+        cells.append(_cell(candidate.law_id, f"source-{candidate.law_id}",
+                            histogram, attempts=200))
+    cells.append(_cell(identity.law_id, "identity-binding-source",
+                       ((4, 0, 100), (5, 1, 100)), attempts=200))
+
+    thresholds, bindings = _select_v2_k_l_table(
+        cells, detectable_target=200, per_law_alpha=0.5,
+    )
+    binding = bindings[identity.law_id]
+    assert thresholds.get(identity.law_id) == 5
+    assert binding["reason"] == "largest-failing-k-below-threshold"
+    assert binding["k_failed"] == 4
+    assert binding["hits"] == 100
+    assert binding["denominator"] == 200
+    assert binding["upper"] > 0.5
+    assert binding["source"] == "identity-binding-source"
+    assert bindings["ASSOCIATIVITY"]["reason"] == "floor"
+
+
+def test_v2_family_fwer_records_disjoint_held_out_seed_range():
+    generator, source = _v2_source_specs()[0]
+    (_source_id, rows) = _run_source_family_v2((
+        generator, source, {}, 1, 1, V2_FAMILY_SEED_START, ((64, 0.0, "clean"),),
+    ))
+    row = rows[0]
+    assert row["family_seed_start"] == V2_FAMILY_SEED_START == 2_000_000
+    assert row["family_seed_end"] == V2_FAMILY_SEED_START
+    assert V2_FAMILY_SEED_START >= V2_CALIBRATION_SEED_START + 400_000
+
+
+def test_registered_v2_cli_rejects_parameter_overrides():
+    try:
+        main(["--run-v2", "--runs", "100"])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("registered --run-v2 accepted an unregistered run count")
+
+
+def test_v2_k_table_records_registered_parameters():
+    cells = [
+        _cell(candidate.law_id, f"source-{candidate.law_id}", ((4, 1, 100),))
+        for candidate in M6_CANDIDATES
+    ]
+    thresholds, bindings = _select_v2_k_l_table(
+        cells, detectable_target=100, per_law_alpha=0.5,
+    )
+    row = _v2_k_l_rows(thresholds, bindings)[0]
+    assert row["registered_detectable_runs"] == 10_000
+    assert row["registered_attempt_cap"] == 400_000
+    assert row["registered_selection_seed_start"] == 1_000_000
+    assert row["registered_selection_seed_end_exclusive"] == 1_400_000
+    assert row["registered_family_seed_start"] == 2_000_000
+    assert row["registered_family_seed_end_exclusive"] == 2_400_000
+    assert row["registered_family_attempt_cap"] == 400_000
