@@ -4,9 +4,10 @@ This harness gives Store only presented observations. It passes a retrieved
 fact to Cp with an explicit one-premise identity grammar; it does not infer
 missing table entries or apply an algebraic prior.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from collections import Counter
 from hashlib import sha256
+import json
 from time import perf_counter
 
 from ccn.engine import CellResult, Engine, Packet, RunStatus
@@ -15,6 +16,7 @@ from ccn.primitives.signals import (
     Candidate, ComposeRequest, MatchRequest, Pattern, SignalErrorCode, SignalKind, Variable,
     decode_fact, encode_compose_request, encode_gate_request,
     encode_law_observation, encode_match_request,
+    pair_key,
 )
 from ccn.types import PairPrediction, PredictionStatus as S
 
@@ -166,7 +168,7 @@ class M4Store(St):
                                               SignalKind.CHAIN_REQUEST.value,
                                               (key, next_operand)))
                         causes.append((query_packet,))
-                        next_key = value * 8 + next_operand
+                        next_key = pair_key(value, next_operand, 8)
                         next_store = self.store_shards[next_key % len(self.store_shards)]
                         outputs.append(Packet(self.cell_id, next_store,
                                               SignalKind.FACT_QUERY.value,
@@ -245,6 +247,30 @@ class CCNMicroBenchmark:
         self.train_ms = 0.0
         self.evaluation_ms = 0.0
         self._build_engine()
+
+    @staticmethod
+    def _spec_value(value):
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if hasattr(value, "value"):
+            return value.value
+        if is_dataclass(value):
+            return {
+                field.name: CCNMicroBenchmark._spec_value(getattr(value, field.name))
+                for field in fields(value)
+                if field.init and not field.name.startswith("initial_")
+            }
+        if isinstance(value, (tuple, list)):
+            return [CCNMicroBenchmark._spec_value(item) for item in value]
+        if isinstance(value, (set, frozenset)):
+            return sorted((CCNMicroBenchmark._spec_value(item) for item in value), key=repr)
+        if isinstance(value, dict):
+            return {
+                str(key): CCNMicroBenchmark._spec_value(item)
+                for key, item in sorted(value.items(), key=lambda pair: repr(pair[0]))
+            }
+        kind = type(value)
+        return {"type": f"{kind.__module__}.{kind.__qualname__}"}
 
     @staticmethod
     def _lane_for_store(store_index):
@@ -410,6 +436,25 @@ class CCNMicroBenchmark:
         self.engine = Engine(cells, routes, operation_budget=self.operation_budget,
                              mailbox_capacity=self.mailbox_capacity, max_ticks=self.max_ticks,
                              provenance_capacity=200_000)
+        spec = {
+            "limits": {
+                "operation_budget": self.operation_budget,
+                "mailbox_capacity": self.mailbox_capacity,
+                "max_ticks": self.max_ticks,
+                "provenance_capacity": 200_000,
+            },
+            "store_capacity": self.store_capacity,
+            "law_mode": self.law_mode,
+            "ablations": sorted(self.ablations),
+            "cells": [
+                (cell.cell_id, self._spec_value(cell))
+                for cell in sorted(cells, key=lambda item: item.cell_id)
+            ],
+            "routes": sorted(routes, key=repr),
+        }
+        canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=True, default=str).encode("utf-8")
+        self.network_spec_digest = sha256(canonical).hexdigest()
 
     def _drive(self):
         operations = messages = ticks = 0
@@ -459,7 +504,7 @@ class CCNMicroBenchmark:
             self.engine.begin_episode()
         by_shard = [[] for _ in range(8)]
         for a, b, c in presented:
-            key = a * 8 + b
+            key = pair_key(a, b, 8)
             by_shard[key % 8].append((key, c))
         train_ops = train_packets = train_ticks = 0
         feedback_ops = feedback_packets = feedback_ticks = 0
@@ -543,7 +588,7 @@ class CCNMicroBenchmark:
 
     def predict_pair(self, a, b):
         started = perf_counter()
-        key = a * 8 + b
+        key = pair_key(a, b, 8)
         lane = (key % 8) // 2
         store = key % 8
         engine = self.engine

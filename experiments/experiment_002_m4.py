@@ -35,6 +35,7 @@ def run_case(seed, kind, regime, noise, budget, suite="seen"):
         "structure_checks": None, "violations": None,
         "train_ms": frequency_train_ms, "train_updates": len(train_rows), "replayed": 0,
         "memory_bytes": frequency.memory_bytes(), **frequency_metrics,
+        "network_spec_digest": None,
         "ticks": None, "operations": None, "packets": None, "drops": None,
     })
 
@@ -49,6 +50,7 @@ def run_case(seed, kind, regime, noise, budget, suite="seen"):
         "memory_bytes": ccn.memory_bytes(), **ccn_metrics,
         "ticks": ccn.ticks, "operations": ccn.total_operations,
         "packets": ccn.messages, "drops": ccn.drops,
+        "network_spec_digest": ccn.network_spec_digest,
         "evaluation_wall_ms": ccn.evaluation_ms,
         "train_ticks": ccn.train_ticks, "train_operations": ccn.train_operations,
         "train_packets": ccn.train_packets,
@@ -102,6 +104,7 @@ def run_full_case(seed, kind, regime, noise, budget):
                 "noise": noise, "suite": suite, "structure": shape,
                 "structure_checks": checks, "violations": violations,
                 "train_ms": train_ms, "train_updates": len(train_rows),
+                "network_spec_digest": getattr(model, "network_spec_digest", None),
                 "replayed": 0,
                 "memory_bytes": (model.memory_bytes() if name == "CCN-µ"
                                  else _baseline_memory(model)),
@@ -143,7 +146,8 @@ def run_full(seeds, budget, output):
                                 writer.writeheader()
                             writer.writerow(row)
                             key = tuple(row[k] for k in
-                                        ("world", "model", "regime", "noise", "suite"))
+                                        ("world", "model", "regime", "noise", "suite",
+                                         "network_spec_digest"))
                             groups[key].append(row)
             handle.flush()
             print(f"Completed full M4 seed {seed}", flush=True)
@@ -153,7 +157,8 @@ def run_full(seeds, budget, output):
                "evaluation_ms", "evaluation_wall_ms", "train_ms", "train_updates",
                "memory_bytes", "ticks", "operations", "packets", "drops",
                "train_ticks", "train_operations", "train_packets")
-    fields = ["world", "model", "regime", "noise", "suite", "metric", "mean", "std", "seeds"]
+    fields = ["world", "model", "regime", "noise", "suite",
+              "network_spec_digest", "metric", "mean", "std", "seeds"]
     with summary_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -161,7 +166,7 @@ def run_full(seeds, budget, output):
             for metric in metrics:
                 values = [row[metric] for row in group if row.get(metric) is not None]
                 if values:
-                    writer.writerow(dict(zip(fields[:5], key), metric=metric,
+                    writer.writerow(dict(zip(fields[:6], key), metric=metric,
                                          mean=statistics.mean(values),
                                          std=statistics.stdev(values) if len(values) > 1 else None,
                                          seeds=len(values)))

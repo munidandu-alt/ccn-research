@@ -41,6 +41,18 @@ class SignalKind(str, Enum):
     LAW_BACKED = "law_backed"
 
 
+def pair_key(a: int, b: int, n: int) -> int:
+    """Encode an ordered pair using the explicitly supplied alphabet size."""
+    for value, label in ((a, "a"), (b, "b")):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{label} must be a non-negative integer")
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise ValueError("n must be a positive integer")
+    if a >= n or b >= n:
+        raise ValueError("pair component is outside the configured alphabet")
+    return a * n + b
+
+
 class LawGateStatus(int, Enum):
     UNAVAILABLE = 0
     ACCEPTED = 1

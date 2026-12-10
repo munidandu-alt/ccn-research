@@ -7,7 +7,10 @@ from .signals import (
     decode_composition_proof, decode_evidence, decode_law_observation,
     encode_law_status,
 )
-from .law import LawRecord, record_incomplete_feedback, update_law_record
+from .law import (
+    ASSOCIATIVITY_CANDIDATE, DEFAULT_EVIDENCE_POLICY, Candidate, EvidencePolicy,
+    LawRecord, record_incomplete_feedback, update_law_record,
+)
 
 CP_CELL_TYPE = "ccn.primitives.cp.Cp"
 GT_CELL_TYPE = "ccn.primitives.gt.Gt"
@@ -34,6 +37,9 @@ class Ev:
     law_mode: str | None = None
     law_domain_size: int = 8
     law_status_targets: tuple[str, ...] = ()
+    candidate: Candidate = ASSOCIATIVITY_CANDIDATE
+    policy: EvidencePolicy = DEFAULT_EVIDENCE_POLICY
+    trusted_provenance_types: tuple[str, ...] = (CP_CELL_TYPE, GT_CELL_TYPE)
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -53,6 +59,19 @@ class Ev:
                 or any(not isinstance(target, str) or not target
                        for target in self.law_status_targets)):
             raise ValueError("law_status_targets must be a tuple of non-empty cell IDs")
+        if not isinstance(self.policy, EvidencePolicy):
+            raise ValueError("policy must be an EvidencePolicy")
+        if (not callable(getattr(self.candidate, "enumerate_checks", None))
+                or not callable(getattr(self.candidate, "premise_determined", None))
+                or not isinstance(getattr(self.candidate, "law_id", None), str)
+                or not self.candidate.law_id):
+            raise ValueError("candidate must implement the Candidate interface")
+        if (not isinstance(self.trusted_provenance_types, tuple)
+                or not self.trusted_provenance_types
+                or any(not isinstance(value, str) or not value
+                       for value in self.trusted_provenance_types)
+                or len(set(self.trusted_provenance_types)) != len(self.trusted_provenance_types)):
+            raise ValueError("trusted_provenance_types must be unique non-empty type names")
 
     @property
     def target(self) -> str:
@@ -224,8 +243,7 @@ class Ev:
             return (), False, False
         return state
 
-    @staticmethod
-    def _candidates(records):
+    def _candidates(self, records):
         evidence = {
             (kind_code, values)
             for kind_code, values, *_ in records
@@ -242,10 +260,7 @@ class Ev:
             except (TypeError, ValueError, IndexError):
                 untrusted = True
                 continue
-            valid_origin = (
-                (source_type == CP_CELL_TYPE and CP_CELL_TYPE in lineage_types)
-                or (source_type == GT_CELL_TYPE and Ev._is_cp_to_gt_relay(lineage_types))
-            ) and (
+            valid_origin = self._is_trusted_cp_lineage(source_type, lineage_types) and (
                 source is not None
                 and source_tick is not None
                 and emission_index is not None
@@ -258,13 +273,15 @@ class Ev:
             candidates.add(values)
         return candidates, untrusted
 
-    @staticmethod
-    def _is_cp_to_gt_relay(lineage_types) -> bool:
-        """Trust Cp compositions through Gt-only relay hops, never arbitrary ancestry."""
+    def _is_trusted_cp_lineage(self, source_type, lineage_types) -> bool:
+        """Trust Cp proofs only through configured relay cell types."""
         cp_positions = [index for index, value in enumerate(lineage_types)
                         if value == CP_CELL_TYPE]
-        return bool(cp_positions) and all(
-            value == GT_CELL_TYPE for value in lineage_types[cp_positions[-1] + 1:]
+        return (
+            source_type in self.trusted_provenance_types
+            and bool(cp_positions)
+            and all(value in self.trusted_provenance_types
+                    for value in lineage_types[cp_positions[-1]:])
         )
 
     @staticmethod
@@ -299,6 +316,7 @@ class Ev:
             record = record_incomplete_feedback(
                 previous, dropped, mode=self.law_mode,
                 domain_size=self.law_domain_size,
+                candidate=self.candidate, policy=self.policy,
             )
             return CellResult((), max(1, len(feedback)), record.to_state())
         incoming = []
@@ -318,6 +336,7 @@ class Ev:
         record = update_law_record(
             previous, tuple(incoming), mode=self.law_mode,
             domain_size=self.law_domain_size,
+            candidate=self.candidate, policy=self.policy,
         )
         # Charge fact aggregation and the full bounded triple scan as well as
         # the checks/provenance records materialized in this learning update.

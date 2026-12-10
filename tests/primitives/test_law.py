@@ -1,4 +1,5 @@
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from ccn.engine import Engine, Packet, RunStatus
 from ccn.primitives.ev import Ev
 from ccn.primitives.law import (
-    ACCEPTED, INCONSISTENT, REJECTED, RETRACTED, acceptance_status,
+    ACCEPTED, DEFAULT_EVIDENCE_POLICY, EvidencePolicy, INCONSISTENT, REJECTED, RETRACTED, acceptance_status,
     evaluate_associativity, update_law_record,
 )
 from ccn.primitives.signals import SignalKind, encode_law_observation
@@ -47,6 +48,21 @@ def test_premise_determined_relaxed_check_is_not_counted():
     )
     assert result.checks == ()
     assert result.independent_checks == ()
+
+
+def test_evidence_policy_field_changes_digest_and_is_recorded():
+    policy = DEFAULT_EVIDENCE_POLICY
+    changed = replace(policy, clean_min_independent_checks=4)
+    assert changed.digest != policy.digest
+    assert isinstance(policy, EvidencePolicy)
+    record = update_law_record(
+        None, (), mode="clean", domain_size=2, policy=changed,
+    )
+    assert record.policy == changed
+    assert record.policy_digest == changed.digest
+    assert record.law_id == "ASSOCIATIVITY"
+    assert record.candidates_considered == 1
+    assert type(record).from_state(record.to_state()) == record
 
 
 def test_one_clean_violation_rejects_the_law():
