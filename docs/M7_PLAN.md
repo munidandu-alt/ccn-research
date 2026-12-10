@@ -196,3 +196,13 @@ Each step is pushed to `feat/m7-hdfs-invariants` and stops for independent revie
 - M. D. Ernst et al. "The Daikon system for dynamic detection of likely invariants." *Science of Computer Programming* 69, 2007.
 - L. de Moura, N. Bjørner. "Z3: An Efficient SMT Solver." *TACAS*, 2008.
 - C. J. Clopper, E. S. Pearson. *Biometrika* 26(4), 1934.
+
+## Amendment A1 (2026-12-10, pre-run clarification)
+
+This amendment clarifies the dataset split in §2.3 before any M7 dataset-lock run. The cut points are label-informed by design: they are determined from the count of `Normal` blocks in first-seen order, using labels for all blocks. This use of labels is disclosed; cut points are computed once and are never tuned.
+
+For deterministic ordering, sort all blocks by `(first_seen_line, block_id)` ascending. In that order, index the normal blocks from `0` through `N-1`, where `N = 558,223`. The cut-1 block is the normal block at index `floor(0.6 * N)`; the cut-2 block is the normal block at index `floor(0.8 * N)`. Every block, normal or anomalous, strictly before the cut-1 block in the sorted order is assigned to `train`; blocks from the cut-1 block up to, but not including, the cut-2 block are assigned to `calibration`; all remaining blocks are assigned to `holdout`. Blocks first seen on the same line are ordered by `block_id` only.
+
+This is a block-start-order split, not a strict time cut. Holdout claims concern unseen block IDs whose first line occurs later in this ordering. A block whose lines cross a boundary remains whole in the window determined by its start; no blocks are excluded. Report the cross-boundary fraction for each boundary.
+
+The raw-log parity check in §2.2 runs on all 575,061 blocks as a predetermined integrity check. For holdout blocks, report only the aggregate agreement count; do not list per-block holdout mismatches. The regexes are defined from `HDFS.log_templates.csv` and committed before parity runs, and are never edited after seeing any holdout mismatch. "Agree" means exact equality of the per-block event-ID sequences. If overall agreement is below 99.9%, stop for review.

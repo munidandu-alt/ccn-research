@@ -379,3 +379,17 @@ Notes, reported as found:
 **Conclusion.** On 1,267,200 queries from seeds nobody had used, the shipped cycle-3 state
 keeps the locked invariant exactly and removes 89% of budget exhaustion. This replaces the
 100–119 result as the clean confirmation; that result stays as reported above.
+
+## M7 seed registration (2026-12-11)
+
+Reserved **30,000,000–30,999,999** for M7 before any M7 dataset-lock run. It was checked against the repository ranges listed in `docs/M7_PLAN.md` §2.4: 0–9, 100–119, 12,000–411,999, 500,000+ and +700,000 derived offsets, 900,000–999,999, 1,000,000–1,399,999, 2,000,000–2,399,999, 5,000,000–5,000,999, 7,000,000–7,000,099, and 20,261,210. The M7 range is disjoint from each. Per-purpose allocation follows `docs/M7_PLAN.md` §2.4:
+
+| Purpose | Registered seeds |
+| --- | --- |
+| Training subsample replicates | 30,000,000–30,000,009 (R = 10) |
+| Null and decoy runs | 30,100,000–30,199,999 |
+| Fault-injection draws | 30,200,000–30,200,099 |
+| Retraction streams | 30,300,000–30,300,099 |
+| Smokes and timing dry runs only | 30,900,000–30,999,999 |
+
+Per-purpose seeds are derived as `SHA-256("m7|<purpose>|<seed>")`, never by integer offsets. The registered range is reserved; no M7 randomness has been run as of this entry.
