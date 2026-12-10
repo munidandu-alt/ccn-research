@@ -1,15 +1,28 @@
 # Cellular Cognitive Network (CCN)
 
-Private research into heterogeneous, typed, locally adaptive cognitive architectures. M0/M1 establishes independent CPU baselines before implementing any CCN cells. Status: implementation committed; verification pending.
+Private research into heterogeneous, typed, locally adaptive cognitive architectures. M0–M5 are complete; M5 results and limitations are archived. The next step is post-M5 planning, before any new implementation work.
+
+## Project status
+
+**M5 — Evidence-gated associativity hypothesis tissue: complete.** The tissue accepts associativity from training evidence on associative worlds and rejects it on the non-associative random world R. It produced 0 wrong law-backed answers across the six M1.2 worlds, the random-table null upper bound was at most 0.025%, and continual old-task retention was 100%.
+
+Registered findings and limits:
+
+- At 24 observed pairs, M5 trails Constraint-majority on D4, C8 and Q8 because one seed in each world remains PENDING with fewer than three independent checks; accepted seeds match the prior-given comparator.
+- One noisy, partly detectable D4 mutation stratum (k=2, 32 pairs) has 2 M5 wrong answers versus 0 for Constraint-majority.
+- Accepted queries cost about 3.6× Constraint-majority at 24 pairs. On S at 32 pairs, 13/32 held-out queries exhaust the operation budget. Propagation-first pruning is not implemented.
+- See [docs/M5_REPORT.md](docs/M5_REPORT.md) for the full registered analysis and CSVs.
+
+**Next:** post-M5 planning. No further code milestone is started here.
 
 ## Layout
 
 ```
-ccn/          # types and future local plasticity
-experiments/  # hidden D4 world, datasets, Experiment 001
+ccn/          # typed cellular engine and cognitive primitives
+experiments/  # mathematical worlds, M1/M1.2 baselines, and M5 harnesses
 baselines/    # frequency, neural, bounded graph inference
-tests/        # M0/M1 regression tests
-docs/         # constitution and provisional architecture
+tests/        # M0–M5 regression tests
+docs/         # architecture, preregistered plans, and benchmark reports
 .github/workflows/tests.yml
 requirements.txt
 pytest.ini
@@ -38,19 +51,15 @@ If activation is blocked, use Set-ExecutionPolicy -Scope Process -ExecutionPolic
 
 Shuffled D4 labels per seed; 2,000 training and 500 validation examples. All models receive the same ordered examples. Entity pools: train 0–99, validation 100–199, test 200–299; distractors 10000+. Compare frequency and neural hidden sizes 16/32/64. Suites A–E cover unseen entities, 2–8 edges, paired dead-end distractors, label noise, and held-out pairs. Raw and aggregate CSV files are produced.
 
-## Freeze checklist
+## Verification snapshot
 
-- [ ] All mathematical, isolation, inference and plasticity tests pass.
-- [ ] CPU CI passes.
-- [ ] One-seed smoke benchmark completes.
-- [ ] Ten-seed benchmark completes and environment is recorded.
-- [ ] Frequency baseline achieves 100% on clean A/B/C and UNKNOWN on held-out pairs.
-- [ ] Review neural results, limitations and seed variability.
-- [ ] Tag verified v0.1.0 before M2.
+- Full local suite on the M5 merge: 1,217 tests passed.
+- GitHub Actions CPU tests passed on the M5 merge commit.
+- M5 ten-seed matrix, Monte Carlo null and continual-retention CSVs are committed under `results/`.
 
 ## Limitations
 
-Restricted binary composition grammar; shared graph inference and explicit entity-independent pair extraction; not general intelligence or novel architecture evidence. Graph operations are not FLOPs. Tensor memory excludes Python overhead and peak RAM. Validation is reported, not used for tuning. Ambiguity is tested with controlled cases; no full ambiguity benchmark. Depth is capped at eight edges. No CCN cells or continual learning implemented. Do not claim measured performance before execution.
+M5 tests one declared associativity law and does not establish general rule discovery. Law-backed completion remains an inductive bet; the noisy 5% allowance can accept partly detectable mutations. S can exhaust the bounded completion budget. Graph operations are not FLOPs, and tensor memory excludes Python overhead and peak RAM. See the M5 report for measured costs, error cases and benchmark scope.
 
 ## M1.1
 
