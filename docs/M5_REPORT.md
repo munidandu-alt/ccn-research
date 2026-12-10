@@ -2,19 +2,24 @@
 
 ## Status
 
-Harness prepared for independent review. The full six-world, ten-seed matrix and
-the Monte Carlo null have **not** been run. No Step 4 performance results are
-claimed in this document.
+Approved harness; registered full run pending. This report will be populated
+from the merged per-seed CSV and null output only.
 
 ## Registered run
 
-After harness approval, run:
+Run each seed as an independent process, with at most one worker per physical
+core:
 
 ```bash
-python -m experiments.experiment_005_m5 --full --budget 20000 --output results/m5_step4.csv
+python -m experiments.experiment_005_m5 --full --seeds 0 --budget 20000 --output results/m5_step4_seed0.csv
+# Repeat the same command for seeds 1 through 9, changing both seed and path.
+python -m experiments.experiment_004_m5_null
+python -m experiments.merge_m5_step4 --inputs results/m5_step4_seed0.csv results/m5_step4_seed1.csv results/m5_step4_seed2.csv results/m5_step4_seed3.csv results/m5_step4_seed4.csv results/m5_step4_seed5.csv results/m5_step4_seed6.csv results/m5_step4_seed7.csv results/m5_step4_seed8.csv results/m5_step4_seed9.csv --output results/m5_step4.csv
 ```
 
-The command writes the per-case CSV, its grouped summary,
+The merge step concatenates raw per-seed rows and recomputes all aggregates,
+paired counts, and paired summaries from those rows. The outputs are the
+per-case CSV, its grouped summary,
 `results/m5_mutation_paired.csv`, `results/m5_mutation_paired_summary.csv`, and
 `results/m5_null.csv`. The full matrix includes all M1.2 worlds/regimes and
 noise conditions, label-shuffled cases, D4/C8 mutation controls, the matched
@@ -50,8 +55,9 @@ paired criteria can be evaluated from the exact query outcomes.
 
 ## Results
 
-Pending independent review of the harness. Fill this section from the produced
-CSV and summary only after the registered full run completes. Report acceptance
-regime, status/coverage metrics, paired accuracy and confidence intervals,
-false acceptance/wrong-answer rates for mutation controls, noise behavior,
-costs, and each preregistered success/failure criterion.
+Pending the registered full run. Record its source commit, exact command lines,
+worker/physical-core count, and wall time here. Fill scientific findings strictly
+from the resulting CSVs: every preregistered criterion with pass/fail, first law
+acceptance by world/seed/noise, null acceptance intervals against 1%, mutation
+strata and sums, label-shuffle outcomes, costs, the S budget-exhaustion
+limitation, and M1 `E_unseen_pairs` results.

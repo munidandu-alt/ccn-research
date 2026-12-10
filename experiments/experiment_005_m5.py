@@ -19,8 +19,6 @@ from experiments.experiment_003_m4_m1 import (
     evaluate as m1_evaluate, build_heldout_split, extract_training_pair,
     run_heldout_seed,
 )
-from experiments.experiment_004_m5_null import rows_for_report as null_rows_for_report
-from experiments.experiment_004_m5_null import run_null
 from experiments.m4_network import CCNMicroBenchmark
 from experiments.m5_network import M5CCNMicroBenchmark
 from experiments.worlds_m12 import REGIMES, WORLDS, observations, split, world
@@ -373,6 +371,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true",
                         help="run the preregistered full matrix (not for review smoke runs)")
+    parser.add_argument("--seeds", type=str,
+                        help="comma-separated seed IDs for a full run; default is 0-9")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--world", choices=WORLDS, default="D4")
     parser.add_argument("--regime", choices=REGIMES, type=int, default=8)
@@ -385,33 +385,30 @@ def main():
     args = parser.parse_args()
     if args.seed < 0 or args.budget < 1:
         parser.error("seed must be non-negative and budget positive")
+    selected_seeds = tuple(range(10))
+    if args.seeds is not None:
+        if not args.full:
+            parser.error("--seeds is available only with --full")
+        try:
+            selected_seeds = tuple(int(token.strip()) for token in args.seeds.split(","))
+        except ValueError:
+            parser.error("--seeds must be comma-separated non-negative integers")
+        if (not selected_seeds or any(seed < 0 for seed in selected_seeds)
+                or len(set(selected_seeds)) != len(selected_seeds)):
+            parser.error("--seeds must contain unique non-negative integers")
     if args.noise and args.regime not in NOISE_REGIMES:
         parser.error("20% noise is registered only for regimes 32, 56, and 64")
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
     path = Path(args.output)
     if args.full:
-        rows = all_m12_cases(SEEDS, args.budget)
+        rows = all_m12_cases(selected_seeds, args.budget)
     else:
         rows = _smoke_rows(args.seed, args.world, args.regime, args.noise,
                             args.budget, args.control, args.mutation_count,
                             args.source_world)
     summary = write_csv(path, rows)
     print(f"Wrote {path}, {summary}, and mutation paired detail/summary CSVs")
-    if args.full:
-        null_rows, samples, bootstrap_resamples = run_null(
-            samples=2_000, seed=20_261_210, bootstrap_resamples=10_000,
-        )
-        null_path = path.with_name("m5_null.csv")
-        with null_path.open("w", newline="", encoding="utf-8") as handle:
-            fields = ("regime", "noise", "split_seed", "accepted", "trials",
-                      "rate", "ci95_low", "ci95_high", "interval")
-            writer = csv.DictWriter(handle, fieldnames=fields)
-            writer.writeheader()
-            writer.writerows(null_rows_for_report(
-                null_rows, samples, bootstrap_resamples, 20_261_210,
-            ))
-        print(f"Wrote {null_path}")
 
 
 if __name__ == "__main__":

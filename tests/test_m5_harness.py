@@ -1,6 +1,7 @@
 from experiments.experiment_005_m5 import (
     _is_associative, _mutated_table, _shuffle_labels, run_m12_case, write_csv,
 )
+from experiments.merge_m5_step4 import merge_seed_files
 from experiments.worlds_m12 import observations, world
 
 
@@ -94,3 +95,30 @@ def test_label_shuffle_rejects_law_without_pair_conflicts():
     m5_rows = [row for row in rows if row["model"] == "M5 CCN-µ"]
 
     assert {row["law_status"] for row in m5_rows} == {"REJECTED"}
+
+
+def test_merging_two_one_seed_runs_matches_combined_two_seed_run(tmp_path):
+    seed_rows = [run_m12_case(seed, "D4", 8, 0.0, 20_000) for seed in (0, 1)]
+    seed_paths = []
+    for seed, rows in enumerate(seed_rows):
+        seed_dir = tmp_path / f"seed{seed}"
+        seed_dir.mkdir()
+        path = seed_dir / f"seed{seed}.csv"
+        write_csv(path, rows)
+        seed_paths.append(path)
+
+    merged_dir = tmp_path / "merged"
+    merged_dir.mkdir()
+    merged_path = merged_dir / "merged.csv"
+    merge_seed_files(seed_paths, merged_path)
+    combined_dir = tmp_path / "combined"
+    combined_dir.mkdir()
+    combined_path = combined_dir / "combined.csv"
+    write_csv(combined_path, [row for rows in seed_rows for row in rows])
+
+    for suffix in ("", "_summary"):
+        assert (merged_dir / f"merged{suffix}.csv").read_bytes() == (
+            combined_dir / f"combined{suffix}.csv"
+        ).read_bytes()
+    for name in ("m5_mutation_paired.csv", "m5_mutation_paired_summary.csv"):
+        assert (merged_dir / name).read_bytes() == (combined_dir / name).read_bytes()
