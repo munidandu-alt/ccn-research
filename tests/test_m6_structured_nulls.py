@@ -2,12 +2,17 @@ import pytest
 
 from ccn.primitives.hypothesis import M6_CANDIDATES, CommutativityLaw
 from experiments.experiment_006_m6_calibration import (
-    CALIBRATION_INITIAL_RANGE_STOP, CALIBRATION_RUNS, CALIBRATION_SEED_START,
+    CALIBRATION_ATTEMPT_CAP, CALIBRATION_INITIAL_RANGE_STOP,
+    CALIBRATION_RUNS, CALIBRATION_SEED_START,
+    _candidate_is_detectable, _family_false_acceptance_strata,
     merge_source_results,
 )
-from experiments.m6_structured_nulls import law_holds, structured_null_sources
+from experiments.m6_structured_nulls import (
+    law_holds, structured_null_sources,
+)
 from experiments.worlds_m12 import split
-from ccn.primitives.m6_law import CalibrationCell
+from ccn.primitives.hypothesis import AssociativityLaw, independent_checks
+from ccn.primitives.m6_law import CalibrationCell, FrozenKTable
 
 
 @pytest.mark.parametrize("candidate", M6_CANDIDATES)
@@ -56,6 +61,67 @@ def test_abelian_commutativity_controls_mutate_exactly_one_group_entry():
 def test_registered_calibration_uses_disjoint_10000_seed_range():
     assert CALIBRATION_RUNS == 10_000
     assert (CALIBRATION_SEED_START, CALIBRATION_INITIAL_RANGE_STOP) == (12_000, 21_999)
+    assert CALIBRATION_ATTEMPT_CAP == 400_000
+
+
+def test_commutativity_detectability_requires_both_sides_of_a_changed_key_check():
+    target = AssociativityLaw()
+    source = next(
+        source for source in structured_null_sources(target)
+        if source.family == "group-one-entry" and source.parameter == "C8"
+    )
+    generated = source.generate(target, seed=0)
+    table = generated.as_mapping()
+    changed = generated.changed_keys[0]
+    facts = {changed: table[changed]}  # one orientation observed, reverse absent
+    assert changed in facts
+    assert (changed[1], changed[0]) not in facts
+    assert not CommutativityLaw().enumerate_checks(facts, 8)
+    assert not _candidate_is_detectable(
+        CommutativityLaw(), generated.changed_keys, table, facts,
+    )
+
+
+def test_untouched_false_commutativity_acceptance_is_inductive_risk_not_fwer_hit():
+    target = AssociativityLaw()
+    source = next(
+        source for source in structured_null_sources(target)
+        if source.family == "group-one-entry" and source.parameter == "C8"
+    )
+    generated = source.generate(target, seed=0)
+    table = generated.as_mapping()
+    changed = generated.changed_keys[0]
+    changed_unordered = frozenset(changed)
+    facts = {changed: table[changed]}
+    added_pairs = 0
+    for a in range(8):
+        for b in range(a + 1, 8):
+            if frozenset((a, b)) == changed_unordered:
+                continue
+            facts[(a, b)] = table[(a, b)]
+            facts[(b, a)] = table[(b, a)]
+            added_pairs += 1
+            if added_pairs == 4:
+                break
+        if added_pairs == 4:
+            break
+
+    commutativity = CommutativityLaw()
+    checks = commutativity.enumerate_checks(facts, 8)
+    assert len(independent_checks(checks)) == 4
+    assert not law_holds(table, commutativity)
+    values = {candidate.law_id: None for candidate in M6_CANDIDATES}
+    values[commutativity.law_id] = 4
+    thresholds = FrozenKTable.from_mapping(values, "test-calibration")
+    any_detectable, detectable_hit, untouched_hit = _family_false_acceptance_strata(
+        table, facts, generated.changed_keys, thresholds,
+    )
+    assert any_detectable
+    assert not _candidate_is_detectable(
+        commutativity, generated.changed_keys, table, facts,
+    )
+    assert not detectable_hit
+    assert untouched_hit
 
 
 def test_source_worker_merge_is_deterministic_and_canonical():

@@ -220,12 +220,13 @@ def test_k_l_uses_only_detectable_trials_and_reports_separate_undetectable_outco
     assert thresholds.get("ASSOCIATIVITY") == 4
 
 
-def test_k_l_selector_rejects_insufficient_calibration_runs():
+def test_k_l_selector_marks_insufficient_calibration_runs_nonaccepting():
     cells = tuple(CalibrationCell(
         candidate.law_id, "short", (4,), (0,),
     ) for candidate in M6_CANDIDATES)
-    with pytest.raises(ValueError, match="insufficient detectable runs"):
-        select_k_l_table(cells, minimum_runs=10)
+    thresholds = select_k_l_table(cells, minimum_runs=10)
+    assert all(thresholds.get(candidate.law_id) is None
+               for candidate in M6_CANDIDATES)
 
 
 def test_k_l_selector_marks_candidate_nonaccepting_when_no_attainable_k_passes():

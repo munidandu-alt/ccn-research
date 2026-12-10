@@ -24,6 +24,7 @@ from experiments.worlds_m12 import observations, split
 CALIBRATION_SEED_START = 12_000
 CALIBRATION_RUNS = 10_000
 CALIBRATION_INITIAL_RANGE_STOP = CALIBRATION_SEED_START + CALIBRATION_RUNS - 1
+CALIBRATION_ATTEMPT_CAP = 400_000
 CLEAN_REGIMES = (4, 8, 16, 24, 32, 48, 56, 64)
 NOISY_REGIMES = (32, 56, 64)
 REPEATS = 16
@@ -46,9 +47,27 @@ def _mean(values):
     return statistics.fmean(values) if values else 0.0
 
 
-def _family_false_accepts(table, facts, thresholds: FrozenKTable) -> bool:
-    """Whether any false law in the 21-candidate family passes its frozen k_L."""
+def _candidate_is_detectable(candidate, changed_keys, table, facts) -> bool:
+    """Whether an enumerated check for this law reads a resolved changed fact."""
+    if not changed_keys:
+        return True
+    changed_keys = set(changed_keys)
+    return any(
+        key in changed_keys and facts.get(key) == table[key]
+        for check in candidate.enumerate_checks(facts, 8)
+        for key in check.fact_keys
+    )
+
+
+def _family_false_acceptance_strata(table, facts, changed_keys,
+                                    thresholds: FrozenKTable) -> tuple[bool, bool, bool]:
+    """Return (any-law-detectable, detectable false accept, untouched false accept)."""
+    any_detectable = False
+    detectable_hit = False
+    undetectable_hit = False
     for candidate in M6_CANDIDATES:
+        detectable = _candidate_is_detectable(candidate, changed_keys, table, facts)
+        any_detectable |= detectable
         if law_holds(table, candidate):
             continue
         k_l = thresholds.get(candidate.law_id)
@@ -57,14 +76,11 @@ def _family_false_accepts(table, facts, thresholds: FrozenKTable) -> bool:
         checks = candidate.enumerate_checks(facts, 8)
         if (len(independent_checks(checks)) >= max(M6_MIN_CHECKS, k_l)
                 and not any(check.violates for check in checks)):
-            return True
-    return False
-
-
-def _is_detectable(changed_keys, table, facts) -> bool:
-    return not changed_keys or any(
-        key in facts and facts[key] == table[key] for key in changed_keys
-    )
+            if detectable:
+                detectable_hit = True
+            else:
+                undetectable_hit = True
+    return any_detectable, detectable_hit, undetectable_hit
 
 
 def _run_source_main(task):
@@ -76,14 +92,17 @@ def _run_source_main(task):
         for condition in condition_specs
     }
     detected = {condition: 0 for condition in condition_specs}
+    attempts = {condition: 0 for condition in condition_specs}
     seed = CALIBRATION_SEED_START
-    while any(count < CALIBRATION_RUNS for count in detected.values()):
+    while any(count < CALIBRATION_RUNS and attempts[condition] < CALIBRATION_ATTEMPT_CAP
+              for condition, count in detected.items()):
         generated = source.generate(candidate, seed)
         table = generated.as_mapping()
         if law_holds(table, candidate):
             raise AssertionError("structured-null generator produced a true target law")
         for condition in condition_specs:
-            if detected[condition] >= CALIBRATION_RUNS:
+            if (detected[condition] >= CALIBRATION_RUNS
+                    or attempts[condition] >= CALIBRATION_ATTEMPT_CAP):
                 continue
             regime, noise, mode = condition
             train, _held_out = split(table, seed, regime)
@@ -93,13 +112,16 @@ def _run_source_main(task):
             )
             checks = candidate.enumerate_checks(facts, 8)
             independent = independent_checks(checks)
-            detectable = _is_detectable(generated.changed_keys, table, facts)
+            detectable = _candidate_is_detectable(
+                candidate, generated.changed_keys, table, facts,
+            )
             bucket = buffers[condition]
             bucket["independent"].append(len(independent))
             bucket["violations"].append(sum(check.violates for check in checks))
             bucket["detectable"].append(detectable)
             bucket["seeds"].append(seed)
             detected[condition] += int(detectable)
+            attempts[condition] += 1
         seed += 1
 
     cells = []
@@ -121,7 +143,8 @@ def _run_source_main(task):
             "regime": regime,
             "noise": noise,
             "mode": mode,
-            "attempts": len(bucket["independent"]),
+            "attempts": attempts[condition],
+            "attempt_cap": CALIBRATION_ATTEMPT_CAP,
             "detectable_runs": sum(cell.detectable),
             "undetectable_runs": len(cell.detectable) - sum(cell.detectable),
             "independent_min_detectable": min(
@@ -152,7 +175,8 @@ def _run_source_family(task):
         detectable_runs = undetectable_runs = 0
         detectable_hits = undetectable_hits = attempts = 0
         seed = CALIBRATION_SEED_START
-        while detectable_runs < CALIBRATION_RUNS:
+        while (detectable_runs < CALIBRATION_RUNS
+               and attempts < CALIBRATION_ATTEMPT_CAP):
             generated = source.generate(target_candidate, seed)
             table = generated.as_mapping()
             train, _held_out = split(table, seed, regime)
@@ -160,17 +184,21 @@ def _run_source_family(task):
             facts = _resolved_facts(
                 _support_rows(observed), mode, DEFAULT_EVIDENCE_POLICY,
             )
-            is_detectable = _is_detectable(generated.changed_keys, table, facts)
-            any_false_accept = _family_false_accepts(table, facts, thresholds)
+            is_detectable, detected_false, untouched_false = (
+                _family_false_acceptance_strata(
+                    table, facts, generated.changed_keys, thresholds,
+                )
+            )
             attempts += 1
             if is_detectable:
                 detectable_runs += 1
-                detectable_hits += int(any_false_accept)
+                detectable_hits += int(detected_false)
             else:
                 undetectable_runs += 1
-                undetectable_hits += int(any_false_accept)
+            undetectable_hits += int(untouched_false)
             seed += 1
-        upper = clopper_pearson_upper(detectable_hits, detectable_runs)
+        upper = (clopper_pearson_upper(detectable_hits, detectable_runs)
+                 if detectable_runs else None)
         rows.append({
             "target_law_id": target_candidate.law_id,
             "source": source.source_id,
@@ -178,15 +206,20 @@ def _run_source_family(task):
             "noise": noise,
             "mode": mode,
             "attempts": attempts,
+            "attempt_cap": CALIBRATION_ATTEMPT_CAP,
             "detectable_runs": detectable_runs,
             "undetectable_runs": undetectable_runs,
             "family_false_accepts_detectable": detectable_hits,
             "family_cp_upper_95_detectable": upper,
             "family_alpha": M6_FAMILY_ALPHA,
-            "passes_detectable_fwer": upper <= M6_FAMILY_ALPHA,
+            "passes_detectable_fwer": (
+                detectable_runs >= CALIBRATION_RUNS
+                and upper is not None and upper <= M6_FAMILY_ALPHA
+            ),
             "family_false_accepts_undetectable": undetectable_hits,
-            "undetectable_family_acceptance_rate": (
-                undetectable_hits / undetectable_runs if undetectable_runs else None
+            "untouched_false_acceptance_runs": undetectable_hits,
+            "untouched_false_acceptance_rate": (
+                undetectable_hits / attempts if attempts else None
             ),
             "seed_start": CALIBRATION_SEED_START,
             "seed_end": seed - 1,
@@ -299,7 +332,8 @@ def run_registered_calibration(
                 count >= tested_k and violations == 0
                 for count, violations in detectable
             )
-            upper = clopper_pearson_upper(false_accepts, len(detectable))
+            upper = (clopper_pearson_upper(false_accepts, len(detectable))
+                     if detectable else None)
             threshold_rows.append({
                 "law_id": cell.law_id,
                 "condition_id": cell.condition_id,
@@ -308,7 +342,7 @@ def run_registered_calibration(
                 "false_accepts": false_accepts,
                 "cp_upper_95": upper,
                 "per_law_alpha": M6_PER_LAW_ALPHA,
-                "passes": upper <= M6_PER_LAW_ALPHA,
+                "passes": upper is not None and upper <= M6_PER_LAW_ALPHA,
             })
 
     family_tasks = sorted(

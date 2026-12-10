@@ -160,12 +160,18 @@ def select_k_l_table(
         conditions = sorted(grouped[law_id], key=lambda cell: cell.condition_id)
         if len({cell.condition_id for cell in conditions}) != len(conditions):
             raise ValueError(f"duplicate calibration condition for {law_id}")
-        for cell in conditions:
-            detectable_count = sum(cell.detectable)
-            if detectable_count < minimum_runs:
-                raise ValueError(
-                    f"insufficient detectable runs for {law_id}/{cell.condition_id}"
-                )
+        insufficient = any(sum(cell.detectable) < minimum_runs for cell in conditions)
+        if insufficient:
+            selected[law_id] = None
+            digest_rows.extend(
+                (law_id, cell.condition_id, len(cell.independent_counts),
+                 sha256(json.dumps(
+                     (cell.independent_counts, cell.violations, cell.detectable),
+                     separators=(",", ":"),
+                 ).encode("utf-8")).hexdigest())
+                for cell in conditions
+            )
+            continue
         chosen = None
         detected_by_condition = tuple(
             (cell, tuple(
@@ -225,7 +231,7 @@ def select_k_l_table(
             passes = True
             for cell, accepted_counts in condition_zero_counts:
                 false_accepts = len(accepted_counts) - bisect_left(accepted_counts, k_l)
-                if clopper_pearson_upper(false_accepts, len(cell.independent_counts)) > per_law_alpha:
+                if clopper_pearson_upper(false_accepts, sum(cell.detectable)) > per_law_alpha:
                     passes = False
                     break
             if passes:
