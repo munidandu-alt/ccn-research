@@ -13,8 +13,8 @@ from ccn.engine import CellResult, Engine, Packet, RunStatus
 from ccn.primitives import Cp, En, Ev, Gt, In, Mx, Rg, St
 from ccn.primitives.signals import (
     Candidate, ComposeRequest, MatchRequest, Pattern, SignalErrorCode, SignalKind, Variable,
-    LawGateStatus, decode_fact, encode_compose_request, encode_gate_request,
-    encode_law_gate_update, encode_law_observation, encode_match_request,
+    decode_fact, encode_compose_request, encode_gate_request,
+    encode_law_observation, encode_match_request,
 )
 from ccn.types import PairPrediction, PredictionStatus as S
 
@@ -308,6 +308,9 @@ class CCNMicroBenchmark:
                 f"ev{lane}", "m4-result", accept_direct_facts=True,
                 law_mode=self.law_mode if lane == 0 else None,
                 law_domain_size=8,
+                law_status_targets=(tuple(f"gt{i}" for i in range(3))
+                                    if self.law_mode is not None and self._use("Gt")
+                                    and lane == 0 else ()),
             ))
         gate_kinds = (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
                       SignalKind.COMPOSE_REQUEST.value,
@@ -343,9 +346,10 @@ class CCNMicroBenchmark:
             routes.add((None, f"ev{lane}", SignalKind.EVALUATE.value))
         if self.law_mode is not None:
             routes.add((None, "ev0", SignalKind.LAW_OBSERVATION.value))
+            routes.add((None, "ev0", SignalKind.LAW_STATUS_REQUEST.value))
             if self._use("Gt"):
                 for lane in range(3):
-                    routes.add((None, f"gt{lane}", SignalKind.LAW_GATE_UPDATE.value))
+                    routes.add(("ev0", f"gt{lane}", SignalKind.LAW_STATUS.value))
         for i in range(2):
             routes.add((None, f"en{i}", SignalKind.RAW_ENTITY.value))
         routes.update({(None, "rg0", SignalKind.REGULATE_REQUEST.value),
@@ -433,6 +437,15 @@ class CCNMicroBenchmark:
         self.engine.begin_episode()
         return operations, messages, ticks
 
+    def _request_law_status(self):
+        if self.law_mode is None or not self._use("Gt"):
+            return 0, 0, 0
+        self.engine.inject("ev0", SignalKind.LAW_STATUS_REQUEST.value)
+        result, operations, messages, ticks = self._drive()
+        if result.status is not RunStatus.QUIESCENT:
+            raise RuntimeError(f"M5 law-status network route did not quiesce: {result}")
+        return operations, messages, ticks
+
     def _train_episode(self, observations):
         started = perf_counter()
         presented = tuple((a, b, c) for a, b, c in observations)
@@ -498,27 +511,7 @@ class CCNMicroBenchmark:
                 feedback_ticks += ticks
 
             if self._use("Gt"):
-                evaluator = self.engine._cells["ev0"]
-                law_record = evaluator.get_law_record(
-                    self.engine.persistent_state("ev0")
-                )
-                version = 0 if law_record is None else law_record.version
-                status = LawGateStatus.UNAVAILABLE
-                if law_record is not None:
-                    status = {
-                        "ACCEPTED": LawGateStatus.ACCEPTED,
-                        "REJECTED": LawGateStatus.REJECTED,
-                        "RETRACTED": LawGateStatus.RETRACTED,
-                        "INCONSISTENT": LawGateStatus.INCONSISTENT,
-                    }.get(law_record.status, LawGateStatus.UNAVAILABLE)
-                gate_feedback = tuple(
-                    Packet(None, f"gt{lane}", SignalKind.LAW_GATE_UPDATE.value,
-                           encode_law_gate_update(version, status))
-                    for lane in range(3)
-                )
-                ops, packets, ticks = self._learn_feedback_phase(
-                    gate_feedback, "M5 gate synchronization",
-                )
+                ops, packets, ticks = self._request_law_status()
                 feedback_ops += ops
                 feedback_packets += packets
                 feedback_ticks += ticks
@@ -560,11 +553,15 @@ class CCNMicroBenchmark:
             engine.clear_causal_log()
         self._query_log_start = len(engine.causal_log)
         drops_before = engine.dropped_messages
+        status_ops, status_packets, status_ticks = self._request_law_status()
         engine.inject(f"st{store}", SignalKind.FACT_QUERY.value, (key,))
         if lane < 2:
             engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (a,))
             engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (b,))
         activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        activity_ops += status_ops
+        activity_packets += status_packets
+        activity_ticks += status_ticks
         engine.inject(f"ev{lane}", SignalKind.EVALUATE.value, (0, key))
         evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
         sink = engine.transient_state("m4-result")
@@ -621,12 +618,16 @@ class CCNMicroBenchmark:
             engine.clear_causal_log()
         self._query_log_start = len(engine.causal_log)
         drops_before = engine.dropped_messages
+        status_ops, status_packets, status_ticks = self._request_law_status()
         for store_id in range(8):
             engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value, ())
         if self._use("Cp"):
             engine.inject("cp0", SignalKind.CHAIN_REQUEST.value,
                           (key_stride, *predicates))
         activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        activity_ops += status_ops
+        activity_packets += status_packets
+        activity_ticks += status_ticks
         engine.inject("ev0", SignalKind.EVALUATE.value, (1, 0, 0))
         evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
         sink = engine.transient_state("m4-result")

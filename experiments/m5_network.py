@@ -21,8 +21,7 @@ class M5CCNMicroBenchmark(CCNMicroBenchmark):
 
     @property
     def law_record(self) -> LawRecord | None:
-        evaluator = self.engine._cells["ev0"]
-        return evaluator.get_law_record(self.engine.persistent_state("ev0"))
+        return LawRecord.from_state(self.engine.persistent_state("ev0"))
 
     def fit(self, observations):
         result = super().fit(observations)

@@ -190,9 +190,11 @@ def acceptance_status(
         if violations:
             return REJECTED
         return ACCEPTED if independent_zero_violations >= 3 else PENDING
-    if eligible_count < 20 or independent_zero_violations < 3:
+    if eligible_count < 20:
         return PENDING
-    return ACCEPTED if violations_within_noise_budget(eligible_count, violations) else REJECTED
+    if not violations_within_noise_budget(eligible_count, violations):
+        return REJECTED
+    return ACCEPTED if independent_zero_violations >= 3 else PENDING
 
 
 @dataclass(frozen=True, slots=True)

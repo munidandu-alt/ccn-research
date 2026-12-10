@@ -31,7 +31,7 @@ Before benchmark runs, preregister a Monte Carlo null with **at least 2,000 samp
 Acceptance rule, fixed before execution:
 
 - **Clean:** accept ASSOCIATIVITY only when at least 3 independent eligible checks exist and every eligible check has zero violations.
-- **20% noise:** accept only when at least 20 eligible checks exist, at least 3 independent checks have zero violations, and total violations are no more than `floor(0.05 * N)` for `N` eligible checks.
+- **20% noise:** fewer than 20 eligible checks remains PENDING. At 20 or more, violations greater than `floor(0.05 * N)` immediately REJECT the law, even if fewer than 3 independent checks are zero-violation. Otherwise, accept only when at least 3 independent checks have zero violations; if not, remain PENDING.
 - In clean mode, any key with multiple observed values makes the evidence `INCONSISTENT`; an eligible associativity violation makes the law `REJECTED` before acceptance or `RETRACTED` after acceptance. Conflicting values are retained in the law record and are never treated as merely unresolved.
 - Once a record enters `REJECTED`, `INCONSISTENT`, or `RETRACTED`, it is terminal for that engine run. Neither clean nor noisy evidence can re-accept the law in that run; a fresh run starts a fresh record. Noise mode may retain up to the fixed 5% violation allowance before a terminal decision; its solver input policy is specified below.
 
@@ -103,6 +103,8 @@ Use the exact M1.2 data generator, splits, repetition, noise injection, and metr
 Also rerun M1's `E_unseen_pairs` suite with the exact `build_heldout_split` generator, seeds, query count, and scoring code used by M1/M4. Preserve the distinction between this held-out operation-pair test and the M1.2 partial-table held-out suite.
 
 The training protocol is fixed: observations enter Store only through the M2.1 episode and post-episode feedback path; Ev receives law evidence only as aggregated `LAW_OBSERVATION` feedback from those same presented training rows. Test queries and labels never enter Store or the hypothesis evidence. No law inferred from test queries may influence another test query. Construct a fresh M5 engine and law record for every world/seed/regime/noise case via `M5CCNMicroBenchmark.new_case`; do not carry Store, Ev, Gt, or cached-answer state across independent cases. In the continual protocol, construct an independent model instance for each comparator/model; only that instance carries its own state from phase one into phase two.
+
+The current law-answer cache on `M5CCNMicroBenchmark` is versioning scaffolding only. Step 3 must exercise actual law-backed predictions through the CCN network, cache those predictions, retract the law, and verify that no cached answer from the old version is returned.
 
 ### Near-associative controls
 

@@ -36,7 +36,8 @@ class SignalKind(str, Enum):
     REGULATE_LEARNING = "regulate_learning"
     CHAIN_REQUEST = "chain_request"
     LAW_OBSERVATION = "law_observation"
-    LAW_GATE_UPDATE = "law_gate_update"
+    LAW_STATUS_REQUEST = "law_status_request"
+    LAW_STATUS = "law_status"
     LAW_BACKED = "law_backed"
 
 
@@ -56,6 +57,7 @@ class SignalErrorCode(int, Enum):
     MALFORMED_GATE_REQUEST = 5
     MALFORMED_REGULATION = 6
     MALFORMED_LAW_BACKED = 7
+    MALFORMED_LAW_STATUS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,7 +514,7 @@ def decode_law_observation(payload: tuple[int, ...]) -> tuple[int, int, int, int
     return left, right, value, support_count
 
 
-def encode_law_gate_update(version: int, status: LawGateStatus | int) -> tuple[int, int]:
+def encode_law_status(version: int, status: LawGateStatus | int) -> tuple[int, int]:
     _require_nonnegative(version, "law version")
     if isinstance(status, bool):
         raise ValueError("Invalid law-gate status")
@@ -523,7 +525,7 @@ def encode_law_gate_update(version: int, status: LawGateStatus | int) -> tuple[i
     return version, int(status_code)
 
 
-def decode_law_gate_update(payload: tuple[int, ...]) -> tuple[int, LawGateStatus]:
+def decode_law_status(payload: tuple[int, ...]) -> tuple[int, LawGateStatus]:
     if not isinstance(payload, tuple) or len(payload) != 2:
         raise ValueError("Malformed law-gate update")
     version, status_code = payload

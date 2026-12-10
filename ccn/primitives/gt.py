@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from ccn.engine import CellResult, Packet
 from .signals import (
     LawGateStatus, SignalErrorCode, SignalKind, _SIGNAL_KIND_CODES,
-    decode_gate_request, decode_law_backed, decode_law_gate_update,
+    decode_gate_request, decode_law_backed, decode_law_status,
 )
 
 
@@ -12,6 +12,7 @@ _UNCERTAINTY_KINDS = frozenset({
     SignalKind.ERROR.value, SignalKind.NOT_FOUND.value,
     SignalKind.INCONSISTENT.value, SignalKind.INCOMPLETE.value,
 })
+_EV_CELL_TYPE = "ccn.primitives.ev.Ev"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +47,13 @@ class Gt:
         return self.output_target or self.cell_id
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
-        rules_state, pending_state = transient_state or ((), ())
+        state = transient_state or ((), (), -1, int(LawGateStatus.UNAVAILABLE))
+        if len(state) == 2:
+            rules_state, pending_state = state
+            current_law_version = -1
+            current_law_status = int(LawGateStatus.UNAVAILABLE)
+        else:
+            rules_state, pending_state, current_law_version, current_law_status = state
         rules = dict(rules_state)
         requests = []
         malformed = []
@@ -59,7 +66,34 @@ class Gt:
                 malformed.append(packet)
         rules.update((gate_id, _SIGNAL_KIND_CODES[kind]) for gate_id, kind in requests)
 
-        data = tuple(packet for packet in packets if packet.kind != SignalKind.GATE_REQUEST.value)
+        status_packets = [packet for packet in packets
+                          if packet.kind == SignalKind.LAW_STATUS.value]
+        invalid_statuses = []
+        if self.require_law_version:
+            for packet in status_packets:
+                try:
+                    update_version, update_status = decode_law_status(packet.payload)
+                except (TypeError, ValueError, IndexError):
+                    invalid_statuses.append(packet)
+                    continue
+                trusted = (
+                    packet.source_type == _EV_CELL_TYPE
+                    and packet.source is not None
+                    and packet.source_tick is not None
+                    and packet.emission_index is not None
+                    and packet.provenance
+                    and packet.provenance[-1] == packet.source
+                    and _EV_CELL_TYPE in packet.provenance_types
+                )
+                if not trusted:
+                    invalid_statuses.append(packet)
+                elif not packet.episode_incomplete and update_version > current_law_version:
+                    current_law_version = update_version
+                    current_law_status = int(update_status)
+
+        data = tuple(packet for packet in packets if packet.kind not in (
+            SignalKind.GATE_REQUEST.value, SignalKind.LAW_STATUS.value,
+        ))
         uncertainty = [packet for packet in data if packet.kind in _UNCERTAINTY_KINDS]
         incomplete_packets = [packet for packet in data if packet.episode_incomplete]
         incomplete_delivery = bool(incomplete_packets)
@@ -74,15 +108,14 @@ class Gt:
                 return CellResult((), max(1, len(packets)), transient_state,
                                   budget_exhausted=True, required_operations=operations)
             return CellResult(tuple(outputs), max(operations, len(outputs)),
-                              (tuple(sorted(rules.items())), tuple(pending_state)),
+                              (tuple(sorted(rules.items())), tuple(pending_state),
+                               current_law_version, current_law_status),
                               packet_causes=tuple(causes))
 
         pending = list(pending_state)
         pending.extend(packet for packet in data
                        if packet.kind not in _UNCERTAINTY_KINDS)
         active_rules = tuple(sorted(rules.items()))
-        persistent = persistent_state or (0, int(LawGateStatus.UNAVAILABLE))
-        current_law_version, current_law_status = persistent
         required = max(1, len(packets) + len(pending) * max(1, len(active_rules)) + len(malformed))
         if required > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
@@ -91,7 +124,12 @@ class Gt:
         outputs = [Packet(self.cell_id, self.target, SignalKind.ERROR.value,
                           (SignalErrorCode.MALFORMED_GATE_REQUEST.value,))
                    for _ in malformed]
+        outputs.extend(Packet(
+            self.cell_id, self.target, SignalKind.ERROR.value,
+            (SignalErrorCode.MALFORMED_LAW_STATUS.value,),
+        ) for _ in invalid_statuses)
         causes = [(packet,) for packet in malformed]
+        causes.extend((packet,) for packet in invalid_statuses)
         # Uncertainty bypasses gating so downstream cells can distinguish it
         # from an ordinary packet denied by an allowlist.
         for packet in uncertainty:
@@ -178,29 +216,8 @@ class Gt:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=len(outputs))
         return CellResult(tuple(outputs), max(required, len(outputs)),
-                          (active_rules, new_pending), packet_causes=tuple(causes))
+                          (active_rules, new_pending, current_law_version,
+                           current_law_status), packet_causes=tuple(causes))
 
     def learn(self, feedback, persistent_state, operation_budget):
-        if not self.require_law_version or not feedback:
-            return CellResult((), max(1, len(feedback)), persistent_state)
-        version, status = persistent_state or (0, int(LawGateStatus.UNAVAILABLE))
-        if any(packet.episode_incomplete for packet in feedback):
-            updated = (version, int(LawGateStatus.UNAVAILABLE))
-        else:
-            updates = []
-            for packet in feedback:
-                if packet.kind != SignalKind.LAW_GATE_UPDATE.value:
-                    continue
-                try:
-                    updates.append(decode_law_gate_update(packet.payload))
-                except (TypeError, ValueError, IndexError):
-                    continue
-            for update_version, update_status in sorted(updates):
-                if update_version >= version:
-                    version, status = update_version, int(update_status)
-            updated = (version, status)
-        operations = max(1, len(feedback))
-        if operations > operation_budget:
-            return CellResult((), max(1, len(feedback)), persistent_state,
-                              budget_exhausted=True, required_operations=operations)
-        return CellResult((), operations, updated)
+        return CellResult((), max(1, len(feedback)), persistent_state)

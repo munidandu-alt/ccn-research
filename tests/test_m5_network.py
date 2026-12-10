@@ -27,7 +27,7 @@ def test_m5_cells_receive_only_presented_training_facts_and_sync_accepted_law():
     assert model.law_record.fact_supports == expected_supports
     version = model.law_record.version
     for lane in range(3):
-        assert model.engine.persistent_state(f"gt{lane}") == (
+        assert model.engine.transient_state(f"gt{lane}")[2:] == (
             version, int(LawGateStatus.ACCEPTED),
         )
 
@@ -58,7 +58,8 @@ def test_retraction_invalidates_versioned_law_answer_cache():
     assert model.cached_law_answer(63) is None
     assert all(
         status != int(LawGateStatus.ACCEPTED)
-        for _, status in (model.engine.persistent_state(f"gt{lane}") for lane in range(3))
+        for _, status in (model.engine.transient_state(f"gt{lane}")[2:]
+                          for lane in range(3))
     )
 
 
@@ -66,14 +67,14 @@ def test_rejected_case_record_cannot_reach_next_fresh_case():
     first = M5CCNMicroBenchmark.new_case(law_mode="clean")
     first.fit(tuple((a, b, value) for (a, b), value in world("R", 0).items()))
     assert first.law_record.status == REJECTED
-    assert first.engine.persistent_state("gt0")[1] == int(LawGateStatus.REJECTED)
+    assert first.engine.transient_state("gt0")[3] == int(LawGateStatus.REJECTED)
 
     second = M5CCNMicroBenchmark.new_case(law_mode="clean")
     second.fit(((0, 1, 0),))
     assert second is not first
     assert second.engine is not first.engine
     assert second.law_record.status == PENDING
-    assert second.engine.persistent_state("gt0") == (
+    assert second.engine.transient_state("gt0")[2:] == (
         second.law_record.version, int(LawGateStatus.UNAVAILABLE),
     )
 

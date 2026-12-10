@@ -3,8 +3,9 @@ from dataclasses import dataclass, field
 
 from ccn.engine import CellResult, Packet
 from .signals import (
-    SignalErrorCode, SignalKind, _EVIDENCE_KINDS, decode_composition_proof,
-    decode_evidence, decode_law_observation,
+    LawGateStatus, SignalErrorCode, SignalKind, _EVIDENCE_KINDS,
+    decode_composition_proof, decode_evidence, decode_law_observation,
+    encode_law_status,
 )
 from .law import LawRecord, record_incomplete_feedback, update_law_record
 
@@ -24,6 +25,7 @@ class Ev:
     output_kinds = frozenset({
         SignalKind.ANSWER.value, SignalKind.UNKNOWN.value, SignalKind.AMBIGUOUS.value,
         SignalKind.INCONSISTENT.value, SignalKind.ERROR.value, SignalKind.INCOMPLETE.value,
+        SignalKind.LAW_STATUS.value,
     })
 
     cell_id: str
@@ -31,6 +33,7 @@ class Ev:
     accept_direct_facts: bool = False
     law_mode: str | None = None
     law_domain_size: int = 8
+    law_status_targets: tuple[str, ...] = ()
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -46,6 +49,10 @@ class Ev:
         if (not isinstance(self.law_domain_size, int) or isinstance(self.law_domain_size, bool)
                 or self.law_domain_size < 1):
             raise ValueError("law_domain_size must be a positive integer")
+        if (not isinstance(self.law_status_targets, tuple)
+                or any(not isinstance(target, str) or not target
+                       for target in self.law_status_targets)):
+            raise ValueError("law_status_targets must be a tuple of non-empty cell IDs")
 
     @property
     def target(self) -> str:
@@ -59,6 +66,8 @@ class Ev:
                 max(1, len(packets)), transient_state,
             )
         requests = [packet for packet in packets if packet.kind == SignalKind.EVALUATE.value]
+        status_requests = [packet for packet in packets
+                           if packet.kind == SignalKind.LAW_STATUS_REQUEST.value]
         def valid_evaluation(packet):
             payload = packet.payload
             return (not payload or (len(payload) == 2 and payload[0] == 0)
@@ -109,7 +118,10 @@ class Ev:
                           + sum(len(text.encode("utf-8")) for text in (source, source_type) if text)
                           + sum(len(text.encode("utf-8")) for text in (*lineage, *lineage_types))
                           for _, values, source, source_type, _, _, lineage, lineage_types in ordered_records)
-        required = max(1, len(packets) + record_cost + invalid_requests + invalid_records)
+        required = max(
+            1, len(packets) + record_cost + invalid_requests + invalid_records
+            + len(status_requests) * max(1, len(self.law_status_targets)),
+        )
         if required > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=required)
@@ -166,6 +178,24 @@ class Ev:
                     payload = (len(rows), *(value for row in rows for value in (len(row), *row)))
                     outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value,
                                           payload))
+        if status_requests and self.law_status_targets:
+            law_record = LawRecord.from_state(persistent_state)
+            version = 0 if law_record is None else law_record.version
+            status = LawGateStatus.UNAVAILABLE
+            if law_record is not None:
+                status = {
+                    "ACCEPTED": LawGateStatus.ACCEPTED,
+                    "REJECTED": LawGateStatus.REJECTED,
+                    "RETRACTED": LawGateStatus.RETRACTED,
+                    "INCONSISTENT": LawGateStatus.INCONSISTENT,
+                }.get(law_record.status, LawGateStatus.UNAVAILABLE)
+            if any(packet.episode_incomplete for packet in status_requests):
+                status = LawGateStatus.UNAVAILABLE
+            payload = encode_law_status(version, status)
+            outputs.extend(
+                Packet(self.cell_id, target, SignalKind.LAW_STATUS.value, payload)
+                for target in self.law_status_targets
+            )
         operations = max(required, len(outputs))
         if operations > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,

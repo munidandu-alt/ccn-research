@@ -78,6 +78,22 @@ def test_noisy_resolution_threshold_scales_with_retained_repeats():
     assert (0, 0, 0) in resolved.resolved_facts
 
 
+@pytest.mark.parametrize("seed", range(10))
+@pytest.mark.parametrize("regime", (32, 56, 64))
+def test_noisy_r_world_rejects_excess_violations_before_independence_gate(seed, regime):
+    table = world("R", seed)
+    train, _ = split(table, seed, regime)
+    noisy_rows = observations(train, seed, noise=0.2)
+    record = update_law_record(
+        None, supports(noisy_rows), mode="noisy", domain_size=8,
+    )
+    eligible = len(record.checks)
+    if eligible >= 20:
+        assert record.status == REJECTED
+    else:
+        assert record.status == "PENDING"
+
+
 def _learn_feedback(engine, facts):
     if not engine._episode_active:
         engine.begin_episode()
