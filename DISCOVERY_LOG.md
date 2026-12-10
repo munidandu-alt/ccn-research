@@ -297,3 +297,36 @@ left unused. That is ordinary parallelism, not a property of cells.
    any such claim needs a mechanism a flat program cannot copy.
 4. Heuristic search-order tuning (cycle 6) passed on dev and failed on held-out. Search
    heuristics near a hard budget edge need held-out checks before being kept.
+
+## Untouched confirmation on seeds 7,000,000–7,000,099 (registered before running)
+
+Registered 2026-12-10, after PR 2 merged and **before any run on these seeds**. The held-out
+seeds 100–119 were used to reject cycle 6, so they are no longer a clean confirmation.
+This section adds one run on seeds nobody has used.
+
+- **Seeds: 7,000,000–7,000,099** (100 seeds; 19,800 cases and 1,267,200 queries per state).
+  Checked against every range in the repository: benchmark/dev 0–9, perf held-out
+  100–119, M6 v1 calibration 12,000–411,999, v2 dry run 900,000–999,999, v2 selection
+  1,000,000–1,399,999, v2 held-out family 2,000,000–2,399,999, M6 true-law availability
+  5,000,000–5,000,999, M5 null default 20,261,210. Derived seeds in this harness
+  (`seed + 700000 + ...` for label shuffling, `500000 + 1000*seed + ...` for mutations)
+  also land outside all of those ranges.
+- **States, no code changes:** "before" = `ace824a` (main before the sprint) and "after" =
+  `b81af86` (main with PR 2 merged; `ccn/` identical to the shipped cycle-3 state). Both
+  are run with the unmodified `experiments/perf_sprint.py` from `b81af86` (copied into the
+  `ace824a` worktree, as for the 100–119 baseline) and compared with the unmodified
+  `experiments/perf_compare.py`.
+- **Run exactly once per state.** Whatever comes out is reported. If I1, I2 or I3 breaks,
+  it is reported as a failure and nothing is changed or re-run.
+- **Reported:** M5 `BUDGET_EXHAUSTED` count before vs after; how many resolved queries
+  equal `cm_exact` (I2); number of changed non-BE predictions and whether the non-BE
+  `invariant_hash` is equal (I1); wrong answers (I3), plus a full-grid count of M5
+  `ANSWER`s on `control=none` cases that differ from ground truth in either state; P1
+  (accepted held-out ops/query, overall and paired) and total ops.
+- **Environment note:** this run is in a Linux cloud container without PyTorch (the
+  package index for it is blocked). The harness only imports `torch` transitively (via
+  `experiment_005_m5`, whose `_mutated_table` is pure `random`), so an import-only stub
+  that raises on any real use is put on `PYTHONPATH`. Checked before registration: seed
+  100 rerun in both states with the stub matches the archived
+  `heldout_baseline_ace824a` and `heldout_final_cycle3` records field for field (all
+  12,672 rows each, excluding wall-clock `m5_ms`).
