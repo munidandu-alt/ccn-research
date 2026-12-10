@@ -314,7 +314,7 @@ def write_csv(path: Path, rows):
             "difference_m5_minus_constraint": m5_wrong - baseline_wrong,
             "criterion_pass": int(m5_wrong <= baseline_wrong),
         })
-    paired_path = path.with_name("m5_mutation_paired.csv")
+    paired_path = path.with_name(f"{path.stem}_mutation_paired.csv")
     with paired_path.open("w", newline="", encoding="utf-8") as handle:
         fields = ("source_world", "mutation_count", "mutation_detectable", "regime",
                   "noise", "seed", "m5_wrong_answer_count",
@@ -328,7 +328,7 @@ def write_csv(path: Path, rows):
         key = (row["source_world"], row["mutation_count"],
                row["mutation_detectable"], row["regime"], row["noise"])
         paired_groups[key].append(row)
-    paired_summary_path = path.with_name("m5_mutation_paired_summary.csv")
+    paired_summary_path = path.with_name(f"{path.stem}_mutation_paired_summary.csv")
     with paired_summary_path.open("w", newline="", encoding="utf-8") as handle:
         fields = ("source_world", "mutation_count", "mutation_detectable", "regime",
                   "noise", "mean_difference", "ci95_low", "ci95_high", "n",

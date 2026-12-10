@@ -48,8 +48,8 @@ def main():
     summary = merge_seed_files(args.inputs, args.output)
     output = Path(args.output)
     print(f"Merged {len(args.inputs)} seed files into {output}")
-    print(f"Recomputed {summary}, {output.with_name('m5_mutation_paired.csv')}, "
-          f"and {output.with_name('m5_mutation_paired_summary.csv')}")
+    print(f"Recomputed {summary}, {output.with_name(output.stem + '_mutation_paired.csv')}, "
+          f"and {output.with_name(output.stem + '_mutation_paired_summary.csv')}")
 
 
 if __name__ == "__main__":

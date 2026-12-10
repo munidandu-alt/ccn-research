@@ -81,8 +81,8 @@ def test_k1_smoke_writes_detectable_and_undetectable_strata(tmp_path):
     write_csv(tmp_path / "m5_k1.csv", rows)
     detail = (tmp_path / "m5_k1.csv").read_text(encoding="utf-8")
     summary = (tmp_path / "m5_k1_summary.csv").read_text(encoding="utf-8")
-    paired = (tmp_path / "m5_mutation_paired.csv").read_text(encoding="utf-8")
-    paired_summary = (tmp_path / "m5_mutation_paired_summary.csv").read_text(encoding="utf-8")
+    paired = (tmp_path / "m5_k1_mutation_paired.csv").read_text(encoding="utf-8")
+    paired_summary = (tmp_path / "m5_k1_mutation_paired_summary.csv").read_text(encoding="utf-8")
 
     for text in (detail, summary, paired, paired_summary):
         assert "False" in text
@@ -120,5 +120,7 @@ def test_merging_two_one_seed_runs_matches_combined_two_seed_run(tmp_path):
         assert (merged_dir / f"merged{suffix}.csv").read_bytes() == (
             combined_dir / f"combined{suffix}.csv"
         ).read_bytes()
-    for name in ("m5_mutation_paired.csv", "m5_mutation_paired_summary.csv"):
-        assert (merged_dir / name).read_bytes() == (combined_dir / name).read_bytes()
+    for suffix in ("_mutation_paired.csv", "_mutation_paired_summary.csv"):
+        assert (merged_dir / f"merged{suffix}").read_bytes() == (
+            combined_dir / f"combined{suffix}"
+        ).read_bytes()
