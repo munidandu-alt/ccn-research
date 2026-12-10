@@ -8,7 +8,7 @@ The v2 true-law availability run used worlds D4, C8, Q8, Z2^3 and S; 1,000 seeds
 
 ## V1 failure and its cause
 
-The [v1 family-wise CSV](../results/m6_calibration/m6_structured_fwer.csv) recorded **19 failures among 704 source/condition rows**. The largest one-sided 95% CP upper bound was **2.150828%**, above the registered 1% limit. The largest failures occurred on structured near-law sources: for example, the near-idempotent `m1` source at r32 had 191 detectable false accepts in 10,000 trials; near-projection sources also produced failing rows.
+The [v1 family-wise CSV](../results/m6_calibration/m6_structured_fwer.csv) recorded **19 failures among 704 source/condition rows**. The largest one-sided 95% CP upper bound was **2.150828%**, above the registered 1% limit. The 191 near-idempotent `m1` hits were **ASSOCIATIVITY** acceptances. Most near-projection hits were also **ASSOCIATIVITY** acceptances; the remainder were **IDENTITY** acceptances.
 
 V1 calibrated individual thresholds on each candidate's own sources, then tested the family across sources and laws. Those per-law bounds did not control cross-law acceptance on other structured sources. The single-law `k_L=4` shortcuts were especially permissive for the one-key laws. The [v1 threshold CSV](../results/m6_calibration/m6_k_l.csv), failure CSV and remaining v1 CSVs remain archived unchanged under `results/m6_calibration/`.
 
@@ -65,7 +65,7 @@ Each cell below shows **acceptance fraction / mean independent-check count**. Ac
 | S | Identity | 0.4% / 3.6 | 7.7% / 5.4 | 36.5% / 7.1 | 97.8% / 10.7 | 100.0% / 12.4 | 100.0% / 15.0 | 36.3% / 7.1 | 100.0% / 12.4 | 100.0% / 15.0 |
 | S | Idempotence | 9.4% / 2.0 | 32.2% / 3.0 | 64.8% / 4.0 | 97.9% / 6.0 | 99.8% / 7.0 | 100.0% / 8.0 | 64.8% / 4.0 | 99.8% / 7.0 | 100.0% / 8.0 |
 
-The registered M6 v2 threshold `k_L=15` for associativity accepted at r56 in only 0–1.6% of the group-world cases and at r64 in 69.1–82.5%; for S, the r64 rate was 12.0%. Commutativity (`k_L=24`) accepted in 2.4% of C8/Z2^3/S cases at r56 and 100% at r64. This measured support places reliable association/commutativity acceptance near **56–64 of 64 pairs**, not at low coverage. These are observed rule-check outcomes on known-law worlds, not demonstrations of discovery.
+Commutativity is accepted in 2.4% of cases at r56 and 100% only at r64. Associativity is not reliably accepted at any coverage: 0–1.6% at r56, and even with all 64 pairs observed only 69.1–82.5% in group worlds and 12.0% in S, because the greedy independent-check count of the complete table (mean 14.1–15.4) is often below `k_L=15`. These are observed rule-check outcomes on known-law worlds, not demonstrations of discovery.
 
 ## Untouched acceptance and inductive risk
 
@@ -87,6 +87,6 @@ The held-out family-wise CSV also records **1,030,072 / 7,040,000 = 14.6317%** u
 
 M5's r24–r32 associativity acceptance was calibrated against random tables; M6 v1 then failed when its thresholds were applied across structured near-law sources. V2's passing family-wise calibration is specific to the declared 21-law grammar and the structured nulls used here. It is not zero-hallucination and does not establish broad law discovery.
 
-The M6 cellular hypothesis tissue and its benchmark (plan Steps 3–5) were **not built**. The calibration showed that associativity and commutativity often need 56–64 observed pairs under the structured near-law gate, leaving little unseen-pair evidence at this 64-pair scale. No measured result established a benefit for the cellular architecture over a flat equivalent, so M6 stopped at calibration and true-law availability rather than claiming a discovery system.
+The M6 cellular hypothesis tissue and its benchmark (plan Steps 3–5) were **not built**. The true-law availability results show that the associativity threshold is not reliably reached even with all 64 pairs, while commutativity has no acceptance before r64. No measured result established a benefit for the cellular architecture over a flat equivalent, so M6 stopped at calibration and true-law availability rather than claiming a discovery system.
 
 Benchmark seeds **0–9 remain unopened**. The M6 closeout is a calibration result and analysis, not an M6 benchmark or a claim of law discovery.
