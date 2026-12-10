@@ -2,7 +2,7 @@
 
 ## Registered execution
 
-- Source commit: `9717974178824c6aa00feba0cebfdae7d45a921b` (the code and harness were not changed after the run began).
+- Main matrix/null source commit: `9717974178824c6aa00feba0cebfdae7d45a921b`. The continual runner is `15dba8006880b4767cf681d52f43daad658e137a`; M5 engine code and thresholds were unchanged.
 - Host reported 24 physical cores. Ten independent seed processes and the separate null process ran concurrently (11 workers, below the physical-core limit); each process used one PyTorch/BLAS thread.
 - Wall time for the process group: 201.8 s. The slowest member was the null process; seed jobs took approximately 144.3–149.6 s.
 - Per-seed command template, with `N=0` through `9`:
@@ -12,7 +12,14 @@
 - Null process (default registered arguments): `.\.venv\Scripts\python.exe -m experiments.experiment_004_m5_null`
 - Merge: `.\.venv\Scripts\python.exe -m experiments.merge_m5_step4 --inputs results/m5_step4_seed0.csv results/m5_step4_seed1.csv results/m5_step4_seed2.csv results/m5_step4_seed3.csv results/m5_step4_seed4.csv results/m5_step4_seed5.csv results/m5_step4_seed6.csv results/m5_step4_seed7.csv results/m5_step4_seed8.csv results/m5_step4_seed9.csv --output results/m5_step4.csv`
 - Raw merge outputs: 23,760 M1.2 rows and 120 M1 `E_unseen_pairs` rows (23,880 total); 660 paired mutation rows and 103 mutation strata; 121 null rows (11 pooled conditions plus per-seed detail).
-- `test_merging_two_one_seed_runs_matches_combined_two_seed_run`: **1 passed**. Full suite before the benchmark: **1,217 passed in 17.84 s**. The targeted rerun emitted only pytest-cache permission warnings outside the test result.
+- `test_merging_two_one_seed_runs_matches_combined_two_seed_run`: **1 passed**. Full suite before the main benchmark: **1,217 passed in 17.84 s**. The targeted rerun emitted only pytest-cache permission warnings outside the test result.
+
+### Continual-retention follow-up
+
+- Runner source: `15dba8006880b4767cf681d52f43daad658e137a`.
+- Command: `.\.venv\Scripts\python.exe -m experiments.experiment_006_m5_continual --seeds 0,1,2,3,4,5,6,7,8,9 --budget 20000 --output results/m5_continual.csv`.
+- It follows M1 `run_continual`: same six worlds and seeds, a fresh M4 and M5 per world/seed, 32 observed pairs in phase one, remaining 32 pairs in phase two, and 32 repetitions per pair. The phase-two pairs are measured before phase-two training (held out from phase one) and after phase-two training.
+- Archived output: `results/m5_continual.csv` (120 rows) and its aggregate `results/m5_continual_summary.csv`. The M4 rows reproduce the existing `results/m4_continual.csv` values exactly for all 60 seed/world cases (old accuracy before/after, retention, and phase-two pair accuracy).
 
 ## Comparator results
 
@@ -37,13 +44,34 @@ At 32 pairs, clean and 20% noise, M5 matched Constraint-majority in held-out acc
 | Associativity never accepted in R | **PASS** | No R row has `ACCEPTED`; clean cases become `REJECTED` by regime 24 in all seeds, and noisy cases are rejected by regime 32. Lower regimes are pending/unknown where evidence is insufficient. |
 | No wrong law-backed ANSWER on the six M1.2 worlds | **PASS** | 0 wrong answers in all M1.2 held-out rows. |
 | No held-out answer before acceptance; no answer survives retraction | **PASS for benchmark outputs; retraction separately covered by Step 3 tests** | Pending/rejected cases have zero held-out coverage; Step 3's network-level retraction test covers invalidation. |
-| Seen-pair accuracy unchanged from M4 | **PASS** | M4 and M5 matched exactly for accuracy, coverage, selective accuracy, UNKNOWN, AMBIGUOUS, INCONSISTENT and exhausted metrics in all 660 paired seen cases. |
-| 100% old-task retention under continual learning | **NOT EVALUATED** | The Step 4 CSV contains no two-phase continual-learning rows. The registered retention target cannot be certified from this run. |
+| Seen-pair accuracy unchanged from M4 | **PASS** | The independent query-level recheck found exact M4/M5 agreement in 1,980 paired seen comparisons for the recorded seen metrics. |
+| 100% old-task retention under continual learning | **PASS** | In the 60 fresh world/seed cases, both M4 and M5 retain 1.000 old-task accuracy in every case after phase two; see the continual table below. |
 | No world-table, world-identity or answer leakage into cells | **PASS (test gate)** | Primitive isolation tests in the 1,217-test suite passed; the harness presents training rows through the registered pathway. |
 | Random-table null upper 95% cluster-bootstrap bound ≤1% in every condition | **PASS** | All 11 conditions satisfy the bound; see null table below. |
 | Near-associative paired wrong-answer rule: M5 sum ≤ Constraint-majority in every stratum | **FAIL in one stratum** | D4, k=2, detectable, 32 pairs, 20% noise: M5 2 wrong versus Constraint-majority 0. The other 102 strata pass. |
 | Label-shuffle control shows no reliable law acceptance or held-out answer | **PASS** | 0 accepted laws and 0 held-out answers across 11 conditions × 10 seeds. |
 | Law-free ablation reproduces M4 behavior | **PASS as M4 comparator** | The M4 CCN-µ comparator was run on the same M1.2 splits; its seen-pair results match M5 exactly. M4 has 0 held-out coverage on unsupported pairs. |
+
+### Continual retention and phase-two performance
+
+Accuracy is the fraction of correct pair predictions (abstentions count as incorrect). “Phase-two unseen before” queries pairs withheld from the first phase before they are trained in phase two. “Phase-two after” is measured after those pairs have been trained.
+
+| World | Model | Old-task accuracy before | Old-task accuracy after | Retention | Phase-two unseen before | Phase-two pair accuracy after |
+|---|---|---:|---:|---:|---:|---:|
+| D4 | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| D4 | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| C8 | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| C8 | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Q8 | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| Q8 | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Z2^3 | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| Z2^3 | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| S | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| S | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 0.425 | 1.000 |
+| R | M4 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+| R | M5 CCN-µ | 1.000 | 1.000 | 1.000 | 0.000 | 1.000 |
+
+Old-task retention is **1.000 in all 60 M4 cases and all 60 M5 cases** (seeds 0–9 × six worlds). After phase one, M5 answers all withheld phase-two pairs in D4/C8/Q8/Z2^3, averages 0.425 in S, and abstains in R. M4 abstains on all phase-two pairs before their training. After phase two, both models score 1.000 on those pairs in all six worlds.
 
 ### First accepted regime
 
@@ -224,6 +252,11 @@ False acceptance is accepted runs / runs with `law_evidence_sufficient=True`; an
 
 Per-seed paired counts are retained in `results/m5_step4_mutation_paired.csv`; bootstrap intervals with n=1 are undefined and labeled accordingly. The sole failing stratum is D4/k=2/detectable/regime 32/noise 20%: **2 versus 0** wrong answers (`n=6`). The allowance for up to 5% noisy check violations can conceal a real mutation; these controls show that risk directly. A law-backed answer remains an inductive bet.
 
+The 24-pair D4/C8/Q8 shortfall is one pending seed in each world, not errors by accepted cases: D4 seed 3, C8 seed 8, and Q8 seed 0 each have fewer than three independent checks and therefore remain PENDING/UNKNOWN at coverage 0. The other nine seeds in each world accept the law and match Constraint-majority at 1.000. Constraint-majority applies the associativity prior without waiting for evidence, which accounts for the 0.900 mean coverage/accuracy versus its 1.000.
+
+The noisy D4 k=2 detectable r32 stratum fails because seeds 1 and 9 each have one eligible-check violation (37 and 33 checks, respectively); `floor(0.05N)` is 1 in both, so noisy mode accepts. The observed mutated input key is excluded from completion, but the second mutated key is held out and completion answers it incorrectly: one wrong answer out of 32 in each seed. Constraint-majority detects the violation and abstains on all 32 queries in both cases. This is a concrete failure mode of the registered 5% allowance when a mutation is only partly detectable.
+
+
 ### Label-shuffle control
 
 Counts are M5 held-out rows only (60 rows per condition: six worlds × ten seeds).
@@ -277,8 +310,13 @@ Values are query-weighted over the ten seeds; the M1 held-out operation-pair sui
 | validation_heldout_training | M5 CCN-µ | 10 | 1.000 | 1.000 |
 | validation_heldout_training | Neural-32 | 10 | 1.000 | 1.000 |
 
-On `E_unseen_pairs`, M5 achieved 1.000 accuracy/coverage on 10 seeds, matching Constraint-majority; Frequency and Constraint-no-law abstained, Neural-32 scored 0.038 accuracy at full coverage, and the M4 CCN-µ comparator abstained. All models scored 1.000 on `validation_heldout_training`.
+On `E_unseen_pairs`, M5 achieved 1.000 accuracy/coverage on 10 seeds, matching Constraint-majority; Frequency and Constraint-no-law abstained, Neural-32 scored 0.037 accuracy at full coverage, and the M4 CCN-µ comparator abstained. All models scored 1.000 on `validation_heldout_training`.
 
 ## Overall assessment
 
-The registered clean/noisy matrix and null completed. M5 learned the associativity hypothesis from training evidence and answered held-out pairs on the four associative worlds from regime 24 or 32 onward, while rejecting it in R. Null false acceptance met the 1% bound, and no held-out law-backed answer was wrong on the six registered worlds. However, the primary accuracy criterion failed at 24 clean pairs for D4/C8/Q8; the paired near-associative safety criterion failed in one noisy, detectable D4/k=2 stratum; and continual retention was not exercised by this benchmark. These are reported outcomes, not threshold changes. The network is not ready to claim all preregistered M5 success criteria are met.
+The registered clean/noisy matrix and null completed. M5 learned the associativity hypothesis from training evidence and answered held-out pairs on the four associative worlds from regime 24 or 32 onward, while rejecting it in R. Null false acceptance met the 1% bound, and no held-out law-backed answer was wrong on the six registered worlds. However, the primary accuracy criterion failed at 24 clean pairs for D4/C8/Q8; the paired near-associative safety criterion failed in one noisy, detectable D4/k=2 stratum; while continual retention was 100% in the registered two-phase comparison. These are reported outcomes, not threshold changes. The network is not ready to claim all preregistered M5 success criteria are met.
+
+
+## What M5 did not show
+
+M5 does not establish parity with the supplied associativity prior at 24 clean pairs: three worlds each have one PENDING seed, so the network safely abstains while Constraint-majority answers from its prior. The noisy 5% allowance is not safe against partly detectable mutations in every case; the D4 k=2 seeds 1 and 9 counterexample above demonstrates this. When accepted, M5 costs about **3.6×** Constraint-majority at 24 pairs (13,695.6 versus 3,805.1 operations per query on paired cases), and on S at r32/seed 0 it exhausts the budget on **13/32** queries.
