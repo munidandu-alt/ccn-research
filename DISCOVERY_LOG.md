@@ -330,3 +330,52 @@ This section adds one run on seeds nobody has used.
   100 rerun in both states with the stub matches the archived
   `heldout_baseline_ace824a` and `heldout_final_cycle3` records field for field (all
   12,672 rows each, excluding wall-clock `m5_ms`).
+
+### Result (run once per state, 2026-12-10)
+
+Both states ran once each (`ace824a` 14:07–14:26 UTC, `b81af86` 14:26–14:45 UTC, 4 workers,
+~19 min each), after the registration commit `73cf696` (pushed 14:07:15 UTC). Archived:
+`results/perf/untouched_before_ace824a.jsonl.gz`, `results/perf/untouched_after_b81af86.jsonl.gz`,
+`results/perf/untouched_compare.json` (output of `perf_compare`). Nothing was changed or re-run.
+
+| Check | Result |
+| --- | --- |
+| Queries per state | 1,267,200 (19,800 cases) |
+| I1 changed non-BE predictions | **0**; non-BE `invariant_hash` equal (`daced6b1650ab464a5bcffbdee4ebc025d79403f2c976150a07b5fbc4cdf28c9`) |
+| I2 BE → anything other than `cm_exact` | **0** |
+| I3 wrong answers | **0** |
+| M5 `BUDGET_EXHAUSTED` | **5,009 → 555** (−88.9%) |
+| Of the 4,454 resolved | 4,023 `AMBIGUOUS` and 431 `ANSWER`, every one equal to `cm_exact` |
+| M5 `ANSWER` ≠ ground truth on `control=none`, whole grid | 0 before, 0 after |
+| P1 accepted held-out ops/query (89,728 queries) | 16,941.5 → 17,169.0 (0.99x; resolved queries now count full cost) |
+| P1 paired, non-BE in both | 17,938.0 → 17,173.5 (**1.045x**) |
+| Total M5 ops | 2.811B → 2.831B (+0.7%); Cp search is 6.1% of the after-state total |
+| M5 query wall time (sum) | 2,490 s → 2,578 s (+3.5%) |
+
+Breakdown of exhaustion (before → after), by world and regime:
+
+| World | r16 | r24 | r32 | r48 |
+| --- | --- | --- | --- | --- |
+| S | 240 → 36 | 2,451 → 273 | 1,930 → 140 | 149 → 0 |
+| D4 | 120 → 60 | – | – | – |
+| C8 | 48 → 27 | – | – | – |
+| Z2^3 | 59 → 14 | – | – | – |
+| Q8 | 12 → 5 | – | – | – |
+
+Notes, reported as found:
+
+- Unlike seeds 0–9 and 100–119, where every exhaustion was in S, 239 of the 5,009
+  baseline exhaustions here are in group worlds at r16 (106 remain). The fix applies to
+  them in the same way.
+- Of the 431 resolved `ANSWER`s, 411 are on `control=none` cases and all equal ground
+  truth; 20 are on D4/C8 mutation controls. One of those (a k=4 mutation case) differs from
+  the mutated table but equals `cm_exact`: it is the same inductive error that the
+  associativity-given Constraint-majority makes on an undetectable mutation, allowed by
+  I2 and outside I3 (which scores ground truth only on `control=none`).
+- One baseline exhaustion stays `BUDGET_EXHAUSTED` where `cm_exact` itself also exhausted
+  its 50,000,000-op budget.
+- Constraint-majority at its own 20,000-op budget exhausts on 4,482 of the 5,009.
+
+**Conclusion.** On 1,267,200 queries from seeds nobody had used, the shipped cycle-3 state
+keeps the locked invariant exactly and removes 89% of budget exhaustion. This replaces the
+100–119 result as the clean confirmation; that result stays as reported above.
