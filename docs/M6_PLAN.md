@@ -57,7 +57,7 @@ The `1/8` calculation is not adequate for structured near-laws. For example, D4/
 
 ### Structured-null calibration for `k_L`
 
-Before any registered benchmark run, calibrate a threshold `k_L` for each instantiated candidate `L` (including each identity/constant parameter). Use calibration seeds **12,000–13,999**, disjoint from benchmark seeds 0–9, and at least 2,000 independent runs for each applicable law/source/regime/noise condition. Structured nulls include:
+Before any registered benchmark run, calibrate a threshold `k_L` for each instantiated candidate `L` (including each identity/constant parameter). Use calibration seeds **12,000–21,999**, disjoint from benchmark seeds 0–9, and **10,000 independent runs for each applicable law/source/regime/noise condition**. This sample size is deliberate: with zero false acceptances, a one-sided exact 95% Clopper–Pearson upper bound is about `0.030%`, below the `0.04762%` per-law target. The exact zero-hit minimum is **6,292 runs**; if any calibration cell has too few runs or cannot meet its bound, that candidate is non-accepting under the existing rule. Structured nulls include:
 
 - random relabelings of non-abelian group tables for commutativity;
 - group tables with one entry changed, with separate truth-labeled controls for associativity and identity;
@@ -85,7 +85,7 @@ All comparators use the same training rows, splits, fact resolution, candidate g
 4. **Constraint-majority:** the existing associativity-prior solver, also reported separately.
 5. **M6 CCN rule tissue:** cellular enumeration within the fixed candidate grammar, counterexample testing, selection, and proof-checked completion.
 
-With identical facts, candidate order, checks, and thresholds, accept/reject decisions, first-acceptance regimes, accuracy, and robustness are **expected to match Flat-21 exactly**. A difference in these outcomes is a correctness or determinism defect, not a registered CCN advantage. Total logical operations are also expected to be equal or higher for CCN because messages, ticks, and state handling add work. Record wall-clock, total operations, ticks, packets, and peak memory for both as descriptive comparisons. If there is no measured execution or memory advantage, conclude that the cells package the same search without a demonstrated benefit.
+With identical facts, candidate order, checks, and thresholds, accept/reject decisions, first-acceptance regimes, accuracy, and robustness are **expected to match Flat-21 exactly**. A difference in these outcomes is a correctness or determinism defect, not a registered CCN advantage. Total logical operations are also expected to be equal or higher for CCN because messages, ticks, and state handling add work. Define CCN critical-path operations as the sum over ticks of the maximum operations charged to any one cell during that tick. Define Flat-21 critical-path operations as its total sequential operations. Report these two depth measures alongside total operations, wall-clock, ticks, packets, and peak memory. If there is no measured execution or memory advantage, conclude that the cells package the same search without a demonstrated benefit.
 
 ## 5. Worlds, data splits, and controls
 
@@ -105,13 +105,13 @@ Report per candidate, world, seed, regime, noise, and control:
 - held-out accuracy, coverage, selective accuracy, abstention, ambiguity, inconsistency, incomplete results, and budget exhaustion;
 - wrong law-backed ANSWER counts and rates, including paired mutation strata;
 - candidate checks, independent checks, counterexamples, search depth, enumeration order, archive occupancy, and proof verification;
-- total and per-query logical operations, ticks, packets, drops, wall-clock, and peak archive/store memory;
+- total and per-query logical operations, critical-path operations (CCN: sum of per-tick maximum per-cell ops; Flat-21: total sequential ops), ticks, packets, drops, wall-clock, and peak archive/store memory;
 - continual old-task retention and second-phase held-out behavior for M4, Flat-21, brute-force synthesis, M5 supplied-law, and M6.
 
 Pass/fail rules fixed before implementation:
 
 - **Hard safety:** zero wrong law-backed ANSWERs on every clean world/query. Any clean wrong ANSWER is a failure regardless of aggregate accuracy.
-- **Per-run calibration:** the uniform-null bound is `21 × (1/8)^4 = 0.5127%`; each structured-null `k_L` has a one-sided 95% upper false-acceptance bound ≤`1%/21` in every applicable calibration condition. Any failure is a preregistered failure. Whole-search random-null intervals are descriptive, not the FWER gate.
+- **Per-run calibration:** the uniform-null bound is `21 × (1/8)^4 = 0.5127%`; each structured-null `k_L` has a one-sided 95% upper false-acceptance bound ≤`1%/21` in every applicable calibration condition, using 10,000 runs per condition (zero-hit upper bound about 0.030%; mathematical minimum 6,292). Any failure is a preregistered failure. Whole-search random-null intervals are descriptive, not the FWER gate.
 - **Law recovery:** at regime 64 clean, recover every true candidate in the grammar that has at least `k_L` informative independent checks (100% recall in those evaluable cases). Report lower-regime precision/recall and the first correct acceptance regime per candidate/world/seed; never pool away a seed-level miss.
 - **Candidate precision:** accepted candidates must be true under full-table evaluator labels in at least 99% of clean accepted-candidate cases. Any false candidate used to produce a wrong clean ANSWER also triggers the hard-safety failure.
 - **R and law-free controls:** associativity must not be accepted in R; false-law family-wise acceptance is governed by the null criterion. Label-shuffled results must not produce reliable acceptance or held-out gains; report all acceptances and errors.
