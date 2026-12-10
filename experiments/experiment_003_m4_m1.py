@@ -137,6 +137,7 @@ def _record(seed, model_name, suite, model, train_ms, examples, **labels):
         "training_examples": 2000, "validation_examples": 500,
         "operation_budget": getattr(model, "operation_budget", None),
         "network_cells": 32 if model_name.startswith("CCN-µ") else None,
+        "network_spec_digest": getattr(model, "network_spec_digest", None),
         "train_ms": train_ms, **labels, **evaluate(model, model_name, examples),
     }
 
@@ -270,6 +271,7 @@ def run_continual(seed, operation_budget=20_000):
                 "seed": seed, "world": world_name, "model": model_name,
                 "operation_budget": getattr(model, "operation_budget", None),
                 "network_cells": 32 if model_name == "CCN-µ" else None,
+                "network_spec_digest": getattr(model, "network_spec_digest", None),
                 "phase_observations": 32,
                 "phase1_train_ms": phase1_train_ms,
                 "phase2_train_ms": phase2_train_ms,

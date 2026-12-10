@@ -1,0 +1,23 @@
+model,metric,mean,n
+M4 CCN-µ,old_accuracy_before,1.0,60
+M4 CCN-µ,old_accuracy_after,1.0,60
+M4 CCN-µ,old_task_retention,1.0,60
+M4 CCN-µ,phase2_unseen_accuracy_before_training,0.0,60
+M4 CCN-µ,phase2_pair_accuracy_after_training,1.0,60
+M4 CCN-µ,phase1_train_ms,37.800685000305144,60
+M4 CCN-µ,phase2_train_ms,38.639393332899395,60
+M4 CCN-µ,ticks,848.0,60
+M4 CCN-µ,operations,158764.8,60
+M4 CCN-µ,packets,1953.0,60
+M4 CCN-µ,drops,0.0,60
+M5 CCN-µ,old_accuracy_before,1.0,60
+M5 CCN-µ,old_accuracy_after,1.0,60
+M5 CCN-µ,old_task_retention,1.0,60
+M5 CCN-µ,phase2_unseen_accuracy_before_training,0.7375,60
+M5 CCN-µ,phase2_pair_accuracy_after_training,1.0,60
+M5 CCN-µ,phase1_train_ms,39.87579833337804,60
+M5 CCN-µ,phase2_train_ms,41.60286166588776,60
+M5 CCN-µ,ticks,1345.8666666666666,60
+M5 CCN-µ,operations,585160.0666666667,60
+M5 CCN-µ,packets,6139.666666666667,60
+M5 CCN-µ,drops,0.0,60

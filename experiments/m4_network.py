@@ -4,16 +4,19 @@ This harness gives Store only presented observations. It passes a retrieved
 fact to Cp with an explicit one-premise identity grammar; it does not infer
 missing table entries or apply an algebraic prior.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from collections import Counter
 from hashlib import sha256
+import json
 from time import perf_counter
 
 from ccn.engine import CellResult, Engine, Packet, RunStatus
 from ccn.primitives import Cp, En, Ev, Gt, In, Mx, Rg, St
 from ccn.primitives.signals import (
     Candidate, ComposeRequest, MatchRequest, Pattern, SignalErrorCode, SignalKind, Variable,
-    decode_fact, encode_compose_request, encode_gate_request, encode_match_request,
+    decode_fact, encode_compose_request, encode_gate_request,
+    encode_law_backed, encode_law_observation, encode_match_request,
+    pair_key,
 )
 from ccn.types import PairPrediction, PredictionStatus as S
 
@@ -53,6 +56,7 @@ class M4Store(St):
     direct_result_target: str = ""
     chain_target: str = "cp0"
     store_shards: tuple[str, ...] = tuple(f"st{i}" for i in range(8))
+    law_evidence_resolution: bool = False
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -117,6 +121,17 @@ class M4Store(St):
                                             in support.items() if stored_key == fact_key)
                         best = max(count for _, count in candidates)
                         winners = [value for value, count in candidates if count == best]
+                        runner_up = max((count for value, count in candidates
+                                         if value != winners[0]), default=0) if len(winners) == 1 else best
+                        if self.law_evidence_resolution:
+                            # M5 noisy completion receives only facts resolved
+                            # by the law-evidence support and margin thresholds.
+                            total = sum(count for _, count in candidates)
+                            min_support = (total + 1) // 2
+                            min_margin = (3 * total + 15) // 16
+                            if (len(winners) != 1 or best < min_support
+                                    or best - runner_up < min_margin):
+                                continue
                         if len(winners) == 1:
                             outputs.append(Packet(self.cell_id, self.chain_target,
                                                   SignalKind.FACT.value,
@@ -165,7 +180,7 @@ class M4Store(St):
                                               SignalKind.CHAIN_REQUEST.value,
                                               (key, next_operand)))
                         causes.append((query_packet,))
-                        next_key = value * 8 + next_operand
+                        next_key = pair_key(value, next_operand, 8)
                         next_store = self.store_shards[next_key % len(self.store_shards)]
                         outputs.append(Packet(self.cell_id, next_store,
                                               SignalKind.FACT_QUERY.value,
@@ -217,9 +232,12 @@ class CCNMicroBenchmark:
 
     def __init__(self, *, operation_budget=20_000, mailbox_capacity=256,
                  max_ticks=64, store_capacity=256, remove_cp=False, ablate=(),
-                 retain_causal_log=True):
+                 retain_causal_log=True, law_mode=None):
         if operation_budget < 1 or mailbox_capacity < 1 or max_ticks < 1:
             raise ValueError("Engine limits must be positive")
+        if law_mode not in (None, "clean", "noisy"):
+            raise ValueError("law_mode must be None, 'clean', or 'noisy'")
+        self.law_mode = law_mode
         self.operation_budget = operation_budget
         self.mailbox_capacity = mailbox_capacity
         self.max_ticks = max_ticks
@@ -241,6 +259,30 @@ class CCNMicroBenchmark:
         self.train_ms = 0.0
         self.evaluation_ms = 0.0
         self._build_engine()
+
+    @staticmethod
+    def _spec_value(value):
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if hasattr(value, "value"):
+            return value.value
+        if is_dataclass(value):
+            return {
+                field.name: CCNMicroBenchmark._spec_value(getattr(value, field.name))
+                for field in fields(value)
+                if field.init and not field.name.startswith("initial_")
+            }
+        if isinstance(value, (tuple, list)):
+            return [CCNMicroBenchmark._spec_value(item) for item in value]
+        if isinstance(value, (set, frozenset)):
+            return sorted((CCNMicroBenchmark._spec_value(item) for item in value), key=repr)
+        if isinstance(value, dict):
+            return {
+                str(key): CCNMicroBenchmark._spec_value(item)
+                for key, item in sorted(value.items(), key=lambda pair: repr(pair[0]))
+            }
+        kind = type(value)
+        return {"type": f"{kind.__module__}.{kind.__qualname__}"}
 
     @staticmethod
     def _lane_for_store(store_index):
@@ -292,6 +334,7 @@ class CCNMicroBenchmark:
                 f"st{i}", composer, capacity=self.store_capacity,
                 matcher_target=matcher, direct_result_target=f"ev{lane}",
                 chain_target=chain_target,
+                law_evidence_resolution=self.law_mode == "noisy",
             ))
         if self._use("Cp"):
             for i in range(6):
@@ -300,14 +343,29 @@ class CCNMicroBenchmark:
             for lane in range(4):
                 add(In(f"in{lane}", f"ev{lane}"))
         for lane in range(4):
-            add(Ev(f"ev{lane}", "m4-result", accept_direct_facts=True))
+            add(Ev(
+                f"ev{lane}", "m4-result", accept_direct_facts=True,
+                law_mode=self.law_mode if lane == 0 else None,
+                law_domain_size=8,
+                law_status_targets=(tuple(f"gt{i}" for i in range(3))
+                                    if self.law_mode is not None and self._use("Gt")
+                                    and lane == 0 else ()),
+            ))
         gate_kinds = (SignalKind.FACT.value, SignalKind.FACT_CONFLICT.value,
+                      SignalKind.COMPOSE_REQUEST.value,
                       SignalKind.COMPOSITION.value, SignalKind.ERROR.value,
                       SignalKind.NOT_FOUND.value, SignalKind.INCOMPLETE.value,
-                      SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value)
+                      SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value,
+                      SignalKind.UNKNOWN.value, SignalKind.LAW_COMPLETE_REQUEST.value,
+                      SignalKind.LAW_PROOF.value)
         if self._use("Gt"):
             for lane in range(3):
-                gate = Gt(f"gt{lane}", self._integrator_target(lane))
+                gate = Gt(
+                    f"gt{lane}", self._integrator_target(lane),
+                    require_law_version=self.law_mode is not None,
+                    trusted_law_status_source_id="ev0" if self.law_mode is not None else None,
+                    law_request_target="cp0" if self.law_mode is not None and self._use("Cp") else None,
+                )
                 configured_rules = tuple(
                     (gate_id, encode_gate_request(gate_id, kind)[1])
                     for gate_id, kind in enumerate(gate_kinds)
@@ -329,6 +387,14 @@ class CCNMicroBenchmark:
             routes.add((None, "cp0", SignalKind.CHAIN_REQUEST.value))
         for lane in range(4):
             routes.add((None, f"ev{lane}", SignalKind.EVALUATE.value))
+        if self.law_mode is not None:
+            routes.add((None, "ev0", SignalKind.LAW_OBSERVATION.value))
+            routes.add((None, "ev0", SignalKind.LAW_STATUS_REQUEST.value))
+            if self._use("Gt"):
+                routes.add((None, "gt0", SignalKind.LAW_BACKED.value))
+                routes.add(("gt0", "cp0", SignalKind.LAW_COMPLETE_REQUEST.value))
+                for lane in range(3):
+                    routes.add(("ev0", f"gt{lane}", SignalKind.LAW_STATUS.value))
         for i in range(2):
             routes.add((None, f"en{i}", SignalKind.RAW_ENTITY.value))
         routes.update({(None, "rg0", SignalKind.REGULATE_REQUEST.value),
@@ -369,7 +435,8 @@ class CCNMicroBenchmark:
                     routes.add((f"mx{lane}", self._integrator_target(lane), kind))
         for i in range(2):
             for kind in (SignalKind.SYMBOL.value, SignalKind.ERROR.value,
-                         SignalKind.INCOMPLETE.value):
+                         SignalKind.INCOMPLETE.value, SignalKind.UNKNOWN.value,
+                         SignalKind.AMBIGUOUS.value):
                 routes.add((f"en{i}", self._integrator_target(i), kind))
         # The three gates explicitly allow evidence/uncertainty kinds; all
         # declared Gt outputs have their typed route to In.
@@ -389,6 +456,25 @@ class CCNMicroBenchmark:
         self.engine = Engine(cells, routes, operation_budget=self.operation_budget,
                              mailbox_capacity=self.mailbox_capacity, max_ticks=self.max_ticks,
                              provenance_capacity=200_000)
+        spec = {
+            "limits": {
+                "operation_budget": self.operation_budget,
+                "mailbox_capacity": self.mailbox_capacity,
+                "max_ticks": self.max_ticks,
+                "provenance_capacity": 200_000,
+            },
+            "store_capacity": self.store_capacity,
+            "law_mode": self.law_mode,
+            "ablations": sorted(self.ablations),
+            "cells": [
+                (cell.cell_id, self._spec_value(cell))
+                for cell in sorted(cells, key=lambda item: item.cell_id)
+            ],
+            "routes": sorted(routes, key=repr),
+        }
+        canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=True, default=str).encode("utf-8")
+        self.network_spec_digest = sha256(canonical).hexdigest()
 
     def _drive(self):
         operations = messages = ticks = 0
@@ -406,14 +492,39 @@ class CCNMicroBenchmark:
             result = self.engine.run_until_quiescent()
         return result, operations, messages, ticks
 
+    def _learn_feedback_phase(self, packets, description):
+        if not self.engine.episode_active:
+            self.engine.begin_episode()
+        self.engine.end_episode(packets)
+        result, operations, messages, ticks = self._drive()
+        if result.status is not RunStatus.QUIESCENT:
+            raise RuntimeError(f"{description} did not quiesce: {result}")
+        self.engine.begin_episode()
+        return operations, messages, ticks
+
+    def _request_law_status(self):
+        if self.law_mode is None or not self._use("Gt"):
+            return 0, 0, 0
+        self.engine.inject("ev0", SignalKind.LAW_STATUS_REQUEST.value)
+        result, operations, messages, ticks = self._drive()
+        if result.status is not RunStatus.QUIESCENT:
+            raise RuntimeError(f"M5 law-status network route did not quiesce: {result}")
+        return operations, messages, ticks
+
     def _train_episode(self, observations):
         started = perf_counter()
         presented = tuple((a, b, c) for a, b, c in observations)
+        if self.law_mode == "noisy":
+            repeats_per_pair = Counter((a, b) for a, b, _ in presented)
+            if any(count != 16 for count in repeats_per_pair.values()):
+                raise ValueError(
+                    "noisy law evidence requires exactly 16 observations per pair"
+                )
         if not self.engine.episode_active:
             self.engine.begin_episode()
         by_shard = [[] for _ in range(8)]
         for a, b, c in presented:
-            key = a * 8 + b
+            key = pair_key(a, b, 8)
             by_shard[key % 8].append((key, c))
         train_ops = train_packets = train_ticks = 0
         feedback_ops = feedback_packets = feedback_ticks = 0
@@ -449,6 +560,26 @@ class CCNMicroBenchmark:
                 raise RuntimeError(f"M4 empty training feedback did not quiesce: {feedback_run}")
         if not self.engine.episode_active:
             self.engine.begin_episode()
+        if self.law_mode is not None:
+            law_supports = Counter(presented)
+            law_feedback = tuple(
+                Packet(None, "ev0", SignalKind.LAW_OBSERVATION.value,
+                       encode_law_observation(a, b, value, count))
+                for (a, b, value), count in sorted(law_supports.items())
+            )
+            if law_feedback:
+                ops, packets, ticks = self._learn_feedback_phase(
+                    law_feedback, "M5 law learning",
+                )
+                feedback_ops += ops
+                feedback_packets += packets
+                feedback_ticks += ticks
+
+            if self._use("Gt"):
+                ops, packets, ticks = self._request_law_status()
+                feedback_ops += ops
+                feedback_packets += packets
+                feedback_ticks += ticks
         return {
             "train_ms": (perf_counter() - started) * 1000,
             "train_operations": train_ops + feedback_ops,
@@ -477,7 +608,7 @@ class CCNMicroBenchmark:
 
     def predict_pair(self, a, b):
         started = perf_counter()
-        key = a * 8 + b
+        key = pair_key(a, b, 8)
         lane = (key % 8) // 2
         store = key % 8
         engine = self.engine
@@ -487,11 +618,15 @@ class CCNMicroBenchmark:
             engine.clear_causal_log()
         self._query_log_start = len(engine.causal_log)
         drops_before = engine.dropped_messages
+        status_ops, status_packets, status_ticks = self._request_law_status()
         engine.inject(f"st{store}", SignalKind.FACT_QUERY.value, (key,))
         if lane < 2:
             engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (a,))
             engine.inject(f"en{lane}", SignalKind.RAW_ENTITY.value, (b,))
         activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        activity_ops += status_ops
+        activity_packets += status_packets
+        activity_ticks += status_ticks
         engine.inject(f"ev{lane}", SignalKind.EVALUATE.value, (0, key))
         evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
         sink = engine.transient_state("m4-result")
@@ -548,12 +683,16 @@ class CCNMicroBenchmark:
             engine.clear_causal_log()
         self._query_log_start = len(engine.causal_log)
         drops_before = engine.dropped_messages
+        status_ops, status_packets, status_ticks = self._request_law_status()
         for store_id in range(8):
             engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value, ())
         if self._use("Cp"):
             engine.inject("cp0", SignalKind.CHAIN_REQUEST.value,
                           (key_stride, *predicates))
         activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        activity_ops += status_ops
+        activity_packets += status_packets
+        activity_ticks += status_ticks
         engine.inject("ev0", SignalKind.EVALUATE.value, (1, 0, 0))
         evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
         sink = engine.transient_state("m4-result")

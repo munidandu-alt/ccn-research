@@ -1,9 +1,23 @@
 from baselines.frequency import FrequencyBaseline
-from ccn.primitives.signals import SignalKind
+from ccn.primitives.signals import SignalKind, pair_key
 from ccn.types import PredictionStatus as S
 from experiments.experiment_002_m4 import run_case
 from experiments.m4_network import CCNMicroBenchmark
 from experiments.worlds_m12 import observations, split, world
+
+
+def test_pair_key_uses_supplied_alphabet_size():
+    assert pair_key(3, 5, 8) == 29
+    assert pair_key(3, 5, 10) == 35
+
+
+def test_network_spec_digest_is_stable_and_configuration_sensitive():
+    first = CCNMicroBenchmark()
+    same = CCNMicroBenchmark()
+    changed = CCNMicroBenchmark(store_capacity=128)
+
+    assert first.network_spec_digest == same.network_spec_digest
+    assert first.network_spec_digest != changed.network_spec_digest
 
 
 def test_m4_heldout_pair_returns_unknown_and_never_crashes():
@@ -49,6 +63,8 @@ def test_m4_d4_seed0_noise_majority_matches_frequency():
     assert by_model["CCN-µ"]["ambiguous"] == 0.0
     assert by_model["CCN-µ"]["error"] == 0.0
     assert by_model["CCN-µ"]["incomplete"] == 0.0
+    assert by_model["CCN-µ"]["network_spec_digest"]
+    assert by_model["Frequency"]["network_spec_digest"] is None
 
 
 def test_m4_equal_support_returns_ambiguous():

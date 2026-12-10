@@ -5,6 +5,7 @@ stored facts. They contain no mathematical-world data or answer oracle.
 """
 from dataclasses import dataclass
 from enum import Enum
+from hashlib import sha256
 
 
 class SignalKind(str, Enum):
@@ -35,6 +36,32 @@ class SignalKind(str, Enum):
     REGULATED = "regulated"
     REGULATE_LEARNING = "regulate_learning"
     CHAIN_REQUEST = "chain_request"
+    LAW_OBSERVATION = "law_observation"
+    LAW_STATUS_REQUEST = "law_status_request"
+    LAW_STATUS = "law_status"
+    LAW_BACKED = "law_backed"
+    LAW_COMPLETE_REQUEST = "law_complete_request"
+    LAW_PROOF = "law_proof"
+
+
+def pair_key(a: int, b: int, n: int) -> int:
+    """Encode an ordered pair using the explicitly supplied alphabet size."""
+    for value, label in ((a, "a"), (b, "b")):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{label} must be a non-negative integer")
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise ValueError("n must be a positive integer")
+    if a >= n or b >= n:
+        raise ValueError("pair component is outside the configured alphabet")
+    return a * n + b
+
+
+class LawGateStatus(int, Enum):
+    UNAVAILABLE = 0
+    ACCEPTED = 1
+    REJECTED = 2
+    RETRACTED = 3
+    INCONSISTENT = 4
 
 
 class SignalErrorCode(int, Enum):
@@ -44,6 +71,8 @@ class SignalErrorCode(int, Enum):
     MALFORMED_EVALUATION = 4
     MALFORMED_GATE_REQUEST = 5
     MALFORMED_REGULATION = 6
+    MALFORMED_LAW_BACKED = 7
+    MALFORMED_LAW_STATUS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +189,8 @@ _EVIDENCE_KINDS = {
     SignalKind.INCOMPLETE.value: 8,
     SignalKind.INCONSISTENT.value: 9,
     SignalKind.AMBIGUOUS.value: 10,
+    SignalKind.LAW_PROOF.value: 11,
+    SignalKind.UNKNOWN.value: 12,
 }
 _EVIDENCE_KINDS_BY_ID = {code: kind for kind, code in _EVIDENCE_KINDS.items()}
 _SIGNAL_KIND_CODES = {kind.value: index + 1 for index, kind in enumerate(SignalKind)}
@@ -477,3 +508,245 @@ def decode_fact(payload: tuple[int, ...]) -> tuple[int, int]:
     _require_nonnegative(key, "fact key")
     _require_nonnegative(value, "fact value")
     return key, value
+
+
+def encode_law_observation(left: int, right: int, value: int, support_count: int = 1) -> tuple[int, ...]:
+    """Encode one observed operation fact and its training support count."""
+    for item, label in ((left, "left operand"), (right, "right operand"), (value, "fact value")):
+        _require_nonnegative(item, label)
+    if not isinstance(support_count, int) or isinstance(support_count, bool) or support_count < 1:
+        raise ValueError("Law-observation support count must be a positive integer")
+    return left, right, value, support_count
+
+
+def decode_law_observation(payload: tuple[int, ...]) -> tuple[int, int, int, int]:
+    """Decode one fact-only M5 learning observation."""
+    if not isinstance(payload, tuple) or len(payload) != 4:
+        raise ValueError("Malformed law observation")
+    left, right, value, support_count = payload
+    for item, label in ((left, "left operand"), (right, "right operand"), (value, "fact value")):
+        _require_nonnegative(item, label)
+    if not isinstance(support_count, int) or isinstance(support_count, bool) or support_count < 1:
+        raise ValueError("Law-observation support count must be a positive integer")
+    return left, right, value, support_count
+
+
+def encode_law_status(version: int, status: LawGateStatus | int) -> tuple[int, int]:
+    _require_nonnegative(version, "law version")
+    if isinstance(status, bool):
+        raise ValueError("Invalid law-gate status")
+    try:
+        status_code = LawGateStatus(status)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid law-gate status") from exc
+    return version, int(status_code)
+
+
+def decode_law_status(payload: tuple[int, ...]) -> tuple[int, LawGateStatus]:
+    if not isinstance(payload, tuple) or len(payload) != 2:
+        raise ValueError("Malformed law-gate update")
+    version, status_code = payload
+    _require_nonnegative(version, "law version")
+    _require_nonnegative(status_code, "law-gate status")
+    try:
+        return version, LawGateStatus(status_code)
+    except ValueError as exc:
+        raise ValueError("Unknown law-gate status") from exc
+
+
+def encode_law_status_context(
+    version: int, status: LawGateStatus | int, law_id: str,
+    policy_digest: str, excluded_keys: tuple[tuple[int, int], ...],
+) -> tuple[int, ...]:
+    """Encode Ev's current law identity and noisy-evidence exclusions."""
+    base = encode_law_status(version, status)
+    if not isinstance(law_id, str) or not law_id:
+        raise ValueError("law_id must be non-empty")
+    if not isinstance(policy_digest, str) or len(policy_digest) != 64:
+        raise ValueError("policy_digest must be a SHA-256 hex digest")
+    try:
+        digest_bytes = bytes.fromhex(policy_digest)
+    except ValueError as exc:
+        raise ValueError("policy_digest must be hexadecimal") from exc
+    if not isinstance(excluded_keys, tuple):
+        raise ValueError("excluded_keys must be a tuple")
+    flat = []
+    for key in excluded_keys:
+        if not isinstance(key, tuple) or len(key) != 2:
+            raise ValueError("Each excluded key must be a pair")
+        for value in key:
+            _require_nonnegative(value, "excluded-key component")
+        flat.extend(key)
+    return (*base, *_encode_text(law_id), len(digest_bytes), *digest_bytes,
+            len(excluded_keys), *flat)
+
+
+def decode_law_status_context(payload: tuple[int, ...]):
+    if not isinstance(payload, tuple) or len(payload) < 2:
+        raise ValueError("Malformed law status context")
+    version, status = decode_law_status(payload[:2])
+    cursor = 2
+    law_id, cursor = _decode_text(payload, cursor)
+    if not law_id or cursor >= len(payload):
+        raise ValueError("Missing law identity or policy digest")
+    digest_size = payload[cursor]
+    _require_nonnegative(digest_size, "policy digest size")
+    cursor += 1
+    if digest_size != 32 or cursor + digest_size > len(payload):
+        raise ValueError("Malformed policy digest")
+    digest = bytes(payload[cursor:cursor + digest_size]).hex()
+    cursor += digest_size
+    if cursor >= len(payload):
+        raise ValueError("Missing excluded-key count")
+    count = payload[cursor]
+    _require_nonnegative(count, "excluded-key count")
+    cursor += 1
+    if cursor + count * 2 != len(payload):
+        raise ValueError("Malformed excluded keys")
+    keys = tuple((payload[cursor + 2 * i], payload[cursor + 2 * i + 1])
+                 for i in range(count))
+    for key in keys:
+        for value in key:
+            _require_nonnegative(value, "excluded-key component")
+    return version, status, law_id, digest, keys
+
+
+def encode_law_completion_request(
+    version: int, law_id: str, policy_digest: str,
+    excluded_keys: tuple[tuple[int, int], ...], domain_size: int,
+    a: int, b: int,
+) -> tuple[int, ...]:
+    context = encode_law_status_context(
+        version, LawGateStatus.ACCEPTED, law_id, policy_digest, excluded_keys,
+    )
+    for value, label in ((domain_size, "domain size"), (a, "query left"), (b, "query right")):
+        _require_nonnegative(value, label)
+    if domain_size < 1 or a >= domain_size or b >= domain_size:
+        raise ValueError("Invalid law-completion query")
+    return (*context, domain_size, a, b)
+
+
+def decode_law_completion_request(payload: tuple[int, ...]):
+    if not isinstance(payload, tuple) or len(payload) < 5:
+        raise ValueError("Malformed law-completion request")
+    context_len = len(payload) - 3
+    version, status, law_id, digest, excluded = decode_law_status_context(payload[:context_len])
+    domain_size, a, b = payload[context_len:]
+    for value, label in ((domain_size, "domain size"), (a, "query left"), (b, "query right")):
+        _require_nonnegative(value, label)
+    if (status is not LawGateStatus.ACCEPTED or domain_size < 1
+            or a >= domain_size or b >= domain_size):
+        raise ValueError("Invalid law-completion context")
+    return version, law_id, digest, excluded, domain_size, a, b
+
+
+def fact_identifier(key: int, value: int, source_id: str, source_type: str) -> tuple[int, ...]:
+    """Stable logical ID for an engine-stamped observed FACT and its origin."""
+    _require_nonnegative(key, "fact key")
+    _require_nonnegative(value, "fact value")
+    if not source_id or not source_type:
+        raise ValueError("Fact identifiers require an engine-stamped source")
+    raw = (f"{source_id}\0{source_type}\0{key}\0{value}").encode("utf-8")
+    return tuple(sha256(raw).digest())
+
+
+def encode_law_proof(
+    law_id: str, version: int, policy_digest: str, value: int,
+    premise_ids: tuple[tuple[int, ...], ...],
+    search_trace: tuple[tuple[int, int, int], ...],
+) -> tuple[int, ...]:
+    if not isinstance(law_id, str) or not law_id:
+        raise ValueError("law_id must be non-empty")
+    _require_nonnegative(version, "law version")
+    _require_nonnegative(value, "law-backed value")
+    if not isinstance(policy_digest, str) or len(policy_digest) != 64:
+        raise ValueError("policy_digest must be a SHA-256 hex digest")
+    digest = bytes.fromhex(policy_digest)
+    payload = [1, *_encode_text(law_id), version, len(digest), *digest, value,
+               len(premise_ids)]
+    for identifier in premise_ids:
+        if not isinstance(identifier, tuple) or len(identifier) != 32:
+            raise ValueError("Each premise ID must be a 32-byte digest")
+        payload.extend(identifier)
+    payload.append(len(search_trace))
+    for candidate, operations, satisfiable in search_trace:
+        for item, label in ((candidate, "candidate value"), (operations, "search operations"),
+                            (satisfiable, "satisfiable flag")):
+            _require_nonnegative(item, label)
+        if satisfiable not in (0, 1):
+            raise ValueError("satisfiable flag must be 0 or 1")
+        payload.extend((candidate, operations, satisfiable))
+    return tuple(payload)
+
+
+def decode_law_proof(payload: tuple[int, ...]):
+    if not isinstance(payload, tuple) or not payload or payload[0] != 1:
+        raise ValueError("Malformed law proof")
+    law_id, cursor = _decode_text(payload, 1)
+    if not law_id or cursor + 2 > len(payload):
+        raise ValueError("Missing law proof identity")
+    version, digest_size = payload[cursor:cursor + 2]
+    _require_nonnegative(version, "law version")
+    _require_nonnegative(digest_size, "policy digest size")
+    cursor += 2
+    if digest_size != 32 or cursor + digest_size + 2 > len(payload):
+        raise ValueError("Malformed law proof digest")
+    digest = bytes(payload[cursor:cursor + digest_size]).hex()
+    cursor += digest_size
+    value, premise_count = payload[cursor:cursor + 2]
+    _require_nonnegative(value, "law-backed value")
+    _require_nonnegative(premise_count, "premise ID count")
+    cursor += 2
+    if cursor + premise_count * 32 + 1 > len(payload):
+        raise ValueError("Truncated premise IDs")
+    identifiers = tuple(tuple(payload[cursor + i * 32:cursor + (i + 1) * 32])
+                        for i in range(premise_count))
+    cursor += premise_count * 32
+    trace_count = payload[cursor]
+    _require_nonnegative(trace_count, "search trace count")
+    cursor += 1
+    if cursor + trace_count * 3 != len(payload):
+        raise ValueError("Malformed search trace")
+    trace = tuple(tuple(payload[cursor + i * 3:cursor + (i + 1) * 3])
+                  for i in range(trace_count))
+    for candidate, operations, satisfiable in trace:
+        if satisfiable not in (0, 1):
+            raise ValueError("Malformed search trace outcome")
+        _require_nonnegative(candidate, "candidate value")
+        _require_nonnegative(operations, "search operations")
+    return law_id, version, digest, value, identifiers, trace
+
+
+_LAW_BACKABLE_KINDS = frozenset({
+    SignalKind.COMPOSE_REQUEST.value,
+    SignalKind.COMPOSITION.value,
+    SignalKind.FACT_QUERY.value,
+    SignalKind.LAW_COMPLETE_REQUEST.value,
+})
+
+
+def encode_law_backed(
+    version: int, kind: str, payload: tuple[int, ...] = (),
+) -> tuple[int, ...]:
+    _require_nonnegative(version, "law version")
+    if kind not in _LAW_BACKABLE_KINDS:
+        raise ValueError("Signal kind is not a law-backed work item")
+    if not isinstance(payload, tuple):
+        raise ValueError("Law-backed payload must be a tuple")
+    for item in payload:
+        _require_nonnegative(item, "law-backed payload item")
+    return version, _SIGNAL_KIND_CODES[kind], *payload
+
+
+def decode_law_backed(payload: tuple[int, ...]) -> tuple[int, str, tuple[int, ...]]:
+    if not isinstance(payload, tuple) or len(payload) < 2:
+        raise ValueError("Malformed law-backed work item")
+    version, kind_code, *inner_payload = payload
+    _require_nonnegative(version, "law version")
+    _require_nonnegative(kind_code, "law-backed signal code")
+    kind = _SIGNAL_KINDS_BY_CODE.get(kind_code)
+    if kind not in _LAW_BACKABLE_KINDS:
+        raise ValueError("Invalid law-backed signal kind")
+    for item in inner_payload:
+        _require_nonnegative(item, "law-backed payload item")
+    return version, kind, tuple(inner_payload)
