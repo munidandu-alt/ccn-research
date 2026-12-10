@@ -35,6 +35,7 @@ class SignalKind(str, Enum):
     REGULATED = "regulated"
     REGULATE_LEARNING = "regulate_learning"
     CHAIN_REQUEST = "chain_request"
+    LAW_OBSERVATION = "law_observation"
 
 
 class SignalErrorCode(int, Enum):
@@ -477,3 +478,24 @@ def decode_fact(payload: tuple[int, ...]) -> tuple[int, int]:
     _require_nonnegative(key, "fact key")
     _require_nonnegative(value, "fact value")
     return key, value
+
+
+def encode_law_observation(left: int, right: int, value: int, support_count: int = 1) -> tuple[int, ...]:
+    """Encode one observed operation fact and its training support count."""
+    for item, label in ((left, "left operand"), (right, "right operand"), (value, "fact value")):
+        _require_nonnegative(item, label)
+    if not isinstance(support_count, int) or isinstance(support_count, bool) or support_count < 1:
+        raise ValueError("Law-observation support count must be a positive integer")
+    return left, right, value, support_count
+
+
+def decode_law_observation(payload: tuple[int, ...]) -> tuple[int, int, int, int]:
+    """Decode one fact-only M5 learning observation."""
+    if not isinstance(payload, tuple) or len(payload) != 4:
+        raise ValueError("Malformed law observation")
+    left, right, value, support_count = payload
+    for item, label in ((left, "left operand"), (right, "right operand"), (value, "fact value")):
+        _require_nonnegative(item, label)
+    if not isinstance(support_count, int) or isinstance(support_count, bool) or support_count < 1:
+        raise ValueError("Law-observation support count must be a positive integer")
+    return left, right, value, support_count

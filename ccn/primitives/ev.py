@@ -4,8 +4,9 @@ from dataclasses import dataclass, field
 from ccn.engine import CellResult, Packet
 from .signals import (
     SignalErrorCode, SignalKind, _EVIDENCE_KINDS, decode_composition_proof,
-    decode_evidence,
+    decode_evidence, decode_law_observation,
 )
+from .law import LawRecord, update_law_record
 
 CP_CELL_TYPE = "ccn.primitives.cp.Cp"
 GT_CELL_TYPE = "ccn.primitives.gt.Gt"
@@ -28,6 +29,8 @@ class Ev:
     cell_id: str
     output_target: str | None = None
     accept_direct_facts: bool = False
+    law_mode: str | None = None
+    law_domain_size: int = 8
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -38,6 +41,11 @@ class Ev:
             raise ValueError("output_target must be a non-empty string or None")
         if not isinstance(self.accept_direct_facts, bool):
             raise ValueError("accept_direct_facts must be a bool")
+        if self.law_mode not in (None, "clean", "noisy"):
+            raise ValueError("law_mode must be None, 'clean', or 'noisy'")
+        if (not isinstance(self.law_domain_size, int) or isinstance(self.law_domain_size, bool)
+                or self.law_domain_size < 1):
+            raise ValueError("law_domain_size must be a positive integer")
 
     @property
     def target(self) -> str:
@@ -243,5 +251,44 @@ class Ev:
             and packet.source_type in packet.provenance_types
         )
 
+    def get_law_record(self, persistent_state) -> LawRecord | None:
+        """Read the immutable law record held in engine-owned persistent state."""
+        return LawRecord.from_state(persistent_state)
+
     def learn(self, feedback, persistent_state, operation_budget):
-        return CellResult((), max(1, len(feedback)), persistent_state)
+        """Update the associativity record only from post-episode observations."""
+        if self.law_mode is None or not feedback or any(
+            packet.episode_incomplete for packet in feedback
+        ):
+            return CellResult((), max(1, len(feedback)), persistent_state)
+        incoming = []
+        for packet in feedback:
+            if packet.kind != SignalKind.LAW_OBSERVATION.value:
+                continue
+            try:
+                left, right, value, support_count = decode_law_observation(packet.payload)
+            except (TypeError, ValueError, IndexError):
+                continue
+            if max(left, right, value) >= self.law_domain_size:
+                continue
+            incoming.append((left, right, value, support_count))
+        if not incoming:
+            return CellResult((), max(1, len(feedback)), persistent_state)
+
+        previous = LawRecord.from_state(persistent_state)
+        record = update_law_record(
+            previous, tuple(incoming), mode=self.law_mode,
+            domain_size=self.law_domain_size,
+        )
+        # Charge fact aggregation and the full bounded triple scan as well as
+        # the checks/provenance records materialized in this learning update.
+        required = max(
+            1, len(feedback) + len(record.fact_supports) + self.law_domain_size ** 3
+            + len(record.checks),
+        )
+        if required > operation_budget:
+            return CellResult(
+                (), max(1, len(feedback)), persistent_state,
+                budget_exhausted=True, required_operations=required,
+            )
+        return CellResult((), required, record.to_state())
