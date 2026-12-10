@@ -91,7 +91,7 @@ class CommutativityLaw(TypedLawCandidate):
     def enumerate_checks(self, facts: dict[FactKey, int], domain_size: int) -> tuple[LawCheck, ...]:
         checks = []
         for a in range(domain_size):
-            for b in range(domain_size):
+            for b in range(a + 1, domain_size):
                 left, right = (a, b), (b, a)
                 keys = _unique_keys(left, right)
                 if not all(key in facts for key in keys):

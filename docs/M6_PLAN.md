@@ -41,7 +41,7 @@ Seen-pair queries retain M4 Store-majority behavior. For an unsupported pair, ev
 
 ## 2. Counterexamples and terminal law records
 
-Candidate checks are deterministic predicates over observed facts. A check is eligible only when all of its required facts are resolved, and it is informative only when its conclusion is not already determined by its premises. Select independent checks greedily in canonical key order with disjoint fact-key sets; the selection cannot inspect whether a check passes.
+Candidate checks are deterministic predicates over observed facts. A check is eligible only when all of its required facts are resolved, and it is informative only when its conclusion is not already determined by its premises. Commutativity enumerates only `a < b`, so each unordered pair contributes at most one check (28 on a complete eight-value table). Select independent checks greedily in canonical key order with disjoint fact-key sets; the selection cannot inspect whether a check passes.
 
 A verified violation kills that candidate immediately. A candidate record transitions from `PENDING` to `REJECTED` on a counterexample; evidence that conflicts on one key marks that record `INCONSISTENT`. If a newly learned fact contradicts a previously accepted record, it becomes `RETRACTED` and invalidates every answer tied to its prior version. `REJECTED`, `INCONSISTENT`, and `RETRACTED` are terminal for that candidate ID for the rest of the run; no later evidence or mutation may revive it. A different candidate ID is a separate hypothesis and receives a fresh record.
 

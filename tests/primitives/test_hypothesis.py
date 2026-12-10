@@ -106,6 +106,16 @@ def test_premise_determined_checks_are_excluded():
     assert candidate.premise_determined((0, 1), (1, 2), (1, 2), (0, 1))
 
 
+def test_commutativity_enumerates_each_unordered_pair_once():
+    facts = {(a, b): (a + b) % 8 for a in range(8) for b in range(8)}
+    checks = CommutativityLaw().enumerate_checks(facts, 8)
+    assert len(checks) == 28
+    assert tuple(check.assignment for check in checks) == tuple(
+        (a, b) for a in range(8) for b in range(a + 1, 8)
+    )
+    assert len({frozenset(check.fact_keys) for check in checks}) == 28
+
+
 def test_generic_check_carries_premises_conclusion_keys_and_violation_rule():
     check = IdempotenceLaw().enumerate_checks({(2, 2): 3}, 4)[0]
     assert isinstance(check, LawCheck)
