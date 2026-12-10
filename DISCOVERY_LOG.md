@@ -208,3 +208,24 @@ was reworded in the next commit; the test is unchanged.
   search ops 14.6M → 29.4M; P2 34 → 179; paired P1 ratio 0.963. The extra checks cost
   more than the pruning saves. One test failed (the cycle-3 docstring CI issue above).
 - Decision: reverted.
+
+### Cycle 6: branch on the most constrained key, tie-break by row/column degree — KEPT (with churn)
+
+- Hypothesis: among equally small domains, branching first on the key whose row and
+  column hold the most fixed entries propagates further per branch, so witness searches
+  (and refutations) finish sooner. Search order only; completions are unchanged.
+- Change: `witness` picks `min(len(domain), -degree, key)` instead of `min(len, key)`.
+- Delta (dev): **I1/I2/I3 hold** (hash identical). P2 **34 → 27**; Cp search ops 14.63M →
+  14.21M; paired P1 1.043x (unchanged). Churn: relative to cycle 3, 23 queries newly
+  resolve (all `AMBIGUOUS` = `cm_exact`) and 16 that cycle 3 resolved fall back to
+  `BUDGET_EXHAUSTED` (15 `AMBIGUOUS`, 1 `ANSWER`), 7 of the 23 gains on one seed (3).
+  Both directions are allowed by I2, but the net gain is small and heuristic-dependent,
+  so it may not generalize; held-out verification reports cycle 3 and cycle 6 side by side.
+- Decision: kept under the preregistered rule (P2 improved, invariant holds).
+
+### Stopping after cycle 6
+
+Cycles 7–10 were not used. The remaining 27 dev exhaustions are S queries whose
+refutation or witness search needs more than ~20,000 checks even with incremental
+propagation, and the rest of M5's cost is Ev/In evidence accounting that this sprint may
+not change. Further heuristic tuning on dev seeds would mostly be overfitting.
