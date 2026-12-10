@@ -4,6 +4,7 @@ This module receives observed operation facts. It has no access to generators,
 world names, hidden tables, or answer labels.
 """
 from dataclasses import dataclass, fields
+from enum import Enum
 from hashlib import sha256
 import json
 from typing import Protocol
@@ -69,6 +70,48 @@ class AssociativityCheck:
         return self.left_value != self.right_value
 
 
+@dataclass(frozen=True, slots=True)
+class ObservedFact:
+    key: tuple[int, int]
+    value: int
+
+
+class ViolationPredicate(str, Enum):
+    EQUALITY = "equality"
+
+    def violates(self, left: int, right: int) -> bool:
+        if self is ViolationPredicate.EQUALITY:
+            return left != right
+        raise ValueError(f"Unsupported violation predicate: {self!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class LawCheck:
+    """Generic resolved check for a typed equational-law candidate."""
+
+    law_id: str
+    assignment: tuple[int, ...]
+    premises: tuple[ObservedFact, ...]
+    conclusion: tuple[int, int]
+    fact_keys: tuple[tuple[int, int], ...]
+    conclusion_sources: tuple[tuple[int, int] | None, tuple[int, int] | None]
+    violation_predicate: ViolationPredicate = ViolationPredicate.EQUALITY
+
+    def __post_init__(self) -> None:
+        if not self.law_id or not isinstance(self.assignment, tuple):
+            raise ValueError("Malformed law check identity or assignment")
+        if len(self.conclusion) != 2 or any(not isinstance(x, int) for x in self.conclusion):
+            raise ValueError("A law conclusion must compare two integer values")
+        if not isinstance(self.fact_keys, tuple) or not self.fact_keys:
+            raise ValueError("A law check must name its required fact keys")
+        if len(self.conclusion_sources) != 2:
+            raise ValueError("A law conclusion must name both source keys")
+
+    @property
+    def violates(self) -> bool:
+        return self.violation_predicate.violates(*self.conclusion)
+
+
 class Candidate(Protocol):
     """Structural interface for a law candidate used by the evidence tissue."""
 
@@ -77,11 +120,10 @@ class Candidate(Protocol):
 
     def enumerate_checks(
         self, facts: dict[tuple[int, int], int], domain_size: int,
-    ) -> tuple[AssociativityCheck, ...]: ...
+    ) -> tuple[AssociativityCheck | LawCheck, ...]: ...
 
     def premise_determined(
-        self, k1: tuple[int, int], k2: tuple[int, int],
-        k3: tuple[int, int], k4: tuple[int, int],
+        self, *premises: object,
     ) -> bool: ...
 
 

@@ -1,6 +1,6 @@
 # Cellular Cognitive Network (CCN)
 
-Private research into heterogeneous, typed, locally adaptive cognitive architectures. M0–M5 are complete; M5 results and limitations are archived. The next step is post-M5 planning, before any new implementation work.
+Private research into heterogeneous, typed, locally adaptive cognitive architectures. M0–M5 are complete. M6 is closed at structured-law calibration and availability analysis; the M6 cellular tissue and benchmark were not built.
 
 ## Project status
 
@@ -13,15 +13,17 @@ Registered findings and limits:
 - Accepted queries cost about 3.6× Constraint-majority at 24 pairs. On S at 32 pairs, 13/32 held-out queries exhaust the operation budget. Propagation-first pruning is not implemented.
 - See [docs/M5_REPORT.md](docs/M5_REPORT.md) for the full registered analysis and CSVs.
 
-**Next:** post-M5 planning. No further code milestone is started here.
+**M6 — Structured law calibration and true-law availability: closed.** The post-hoc v2 calibration passed both registered gates: all 704/704 held-out source-condition rows passed the 1% family-wise bound, and the maximum per-law upper bound was 0.047430% against a 0.047619% limit. Commutativity is accepted in 2.4% of cases at r56 and 100% only at r64. Associativity is not reliably accepted at any coverage: 0–1.6% at r56, and even with all 64 pairs observed only 69.1–82.5% in group worlds and 12.0% in S, because the greedy independent-check count of the complete table (mean 14.1–15.4) is often below `k_L=15`. The v1 failure and v2 amendment are disclosed in [docs/M6_REPORT.md](docs/M6_REPORT.md); the [true-law availability CSV](results/m6_true_law_availability.csv) and full calibration CSVs are archived under `results/`.
+
+M6 did **not** establish law discovery. The cellular hypothesis tissue and benchmark Steps 3–5 were not built because associativity is not reliably accepted even at full coverage, commutativity is accepted only at full coverage, and no measured cellular advantage was established. Benchmark seeds 0–9 remain unopened. M6 results are evidence about a fixed candidate grammar and its structured-null checks, not a completed CCN benchmark.
 
 ## Layout
 
 ```
 ccn/          # typed cellular engine and cognitive primitives
-experiments/  # mathematical worlds, M1/M1.2 baselines, and M5 harnesses
+experiments/  # mathematical worlds, M1/M1.2 baselines, and M5/M6 analyses
 baselines/    # frequency, neural, bounded graph inference
-tests/        # M0–M5 regression tests
+tests/        # M0–M6 regression tests
 docs/         # architecture, preregistered plans, and benchmark reports
 .github/workflows/tests.yml
 requirements.txt
@@ -53,7 +55,7 @@ Shuffled D4 labels per seed; 2,000 training and 500 validation examples. All mod
 
 ## Verification snapshot
 
-- Full local suite on the M5 merge: 1,217 tests passed.
+- Full local suite after M6 true-law availability analysis: 1,326 tests passed.
 - GitHub Actions CPU tests passed on the M5 merge commit.
 - M5 ten-seed matrix, Monte Carlo null and continual-retention CSVs are committed under `results/`.
 

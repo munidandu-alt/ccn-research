@@ -42,6 +42,8 @@ class SignalKind(str, Enum):
     LAW_BACKED = "law_backed"
     LAW_COMPLETE_REQUEST = "law_complete_request"
     LAW_PROOF = "law_proof"
+    HYPOTHESIS_ENUMERATE = "hypothesis_enumerate"
+    CANDIDATE_PROPOSAL = "candidate_proposal"
 
 
 def pair_key(a: int, b: int, n: int) -> int:
