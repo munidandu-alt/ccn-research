@@ -4,6 +4,7 @@ This evaluator-side module is intentionally separate from ``ccn.primitives``;
 cells receive observations, never these tables or their source labels.
 """
 from dataclasses import dataclass
+from hashlib import sha256
 import random
 
 from ccn.primitives.hypothesis import (
@@ -38,12 +39,14 @@ class StructuredNullSource:
     mutation_count: int = 0
 
     def generate(self, candidate, seed: int) -> GeneratedStructuredNull:
-        rng = random.Random(seed)
+        seed_material = f"{seed}|{self.source_id}|generator".encode("utf-8")
+        generator_seed = int.from_bytes(sha256(seed_material).digest()[:8], "big")
+        rng = random.Random(generator_seed)
         if self.family == "nonabelian-relabel":
             parent = _relabel_group(_group_table(str(self.parameter)), rng)
             changed = ()
             table = parent
-        elif self.family == "group-one-entry":
+        elif self.family in ("group-one-entry", "abelian-group-one-entry"):
             if isinstance(candidate, IdentityLaw):
                 parent = _relabel_group(
                     _group_table(str(self.parameter)), rng,
@@ -70,9 +73,15 @@ class StructuredNullSource:
 
 def structured_null_sources(candidate) -> tuple[StructuredNullSource, ...]:
     if isinstance(candidate, CommutativityLaw):
-        return tuple(StructuredNullSource(
-            f"nonabelian-relabel:{group}", "nonabelian-relabel", group,
-        ) for group in ("D4", "Q8"))
+        return (
+            *(StructuredNullSource(
+                f"nonabelian-relabel:{group}", "nonabelian-relabel", group,
+            ) for group in ("D4", "Q8")),
+            *(StructuredNullSource(
+                f"abelian-group-one-entry:{group}",
+                "abelian-group-one-entry", group, 1,
+            ) for group in ("C8", "Z2^3")),
+        )
     if isinstance(candidate, AssociativityLaw):
         return tuple(StructuredNullSource(
             f"group-one-entry:{group}", "group-one-entry", group, 1,
@@ -123,6 +132,8 @@ def law_holds(table: dict[tuple[int, int], int], candidate) -> bool:
 def _group_table(group: str) -> dict[tuple[int, int], int]:
     if group == "C8":
         return {(a, b): (a + b) % 8 for a in range(8) for b in range(8)}
+    if group == "Z2^3":
+        return {(a, b): a ^ b for a in range(8) for b in range(8)}
     if group == "D4":
         def multiply(a: int, b: int) -> int:
             i, j = a % 4, b % 4

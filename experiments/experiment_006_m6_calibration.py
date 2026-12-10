@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import csv
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import statistics
 
@@ -21,7 +23,7 @@ from experiments.worlds_m12 import observations, split
 
 CALIBRATION_SEED_START = 12_000
 CALIBRATION_RUNS = 10_000
-CALIBRATION_SEED_STOP = CALIBRATION_SEED_START + CALIBRATION_RUNS - 1
+CALIBRATION_INITIAL_RANGE_STOP = CALIBRATION_SEED_START + CALIBRATION_RUNS - 1
 CLEAN_REGIMES = (4, 8, 16, 24, 32, 48, 56, 64)
 NOISY_REGIMES = (32, 56, 64)
 REPEATS = 16
@@ -59,161 +61,274 @@ def _family_false_accepts(table, facts, thresholds: FrozenKTable) -> bool:
     return False
 
 
-def run_registered_calibration(output_dir: str | Path) -> tuple[FrozenKTable, tuple[dict, ...]]:
-    """Run the preregistered 10,000-seed structured-null calibration.
+def _is_detectable(changed_keys, table, facts) -> bool:
+    return not changed_keys or any(
+        key in facts and facts[key] == table[key] for key in changed_keys
+    )
 
-    This deliberately has no run-count or seed override: registered execution
-    always uses seeds 12000..21999 and all clean/noisy conditions.
-    """
+
+def _run_source_main(task):
+    """Worker: gather 10,000 detectable outcomes per source condition."""
+    candidate, source = task
     condition_specs = tuple(_conditions())
-    all_cells: list[CalibrationCell] = []
-    metrics: list[dict] = []
-    for candidate in M6_CANDIDATES:
-        for source in structured_null_sources(candidate):
-            buffers = {
-                (regime, noise, mode): {"independent": [], "violations": []}
-                for regime, noise, mode in condition_specs
-            }
-            for seed in range(CALIBRATION_SEED_START, CALIBRATION_SEED_STOP + 1):
-                generated = source.generate(candidate, seed)
-                table = generated.as_mapping()
-                if law_holds(table, candidate):
-                    raise AssertionError("structured-null generator produced a true target law")
-                for regime, noise, mode in condition_specs:
-                    train, _held_out = split(table, seed, regime)
-                    observed = observations(train, seed, repeats=REPEATS, noise=noise)
-                    supports = _support_rows(observed)
-                    facts = _resolved_facts(supports, mode, DEFAULT_EVIDENCE_POLICY)
-                    checks = candidate.enumerate_checks(facts, 8)
-                    independent = independent_checks(checks)
-                    bucket = buffers[(regime, noise, mode)]
-                    bucket["independent"].append(len(independent))
-                    bucket["violations"].append(sum(check.violates for check in checks))
+    buffers = {
+        condition: {"independent": [], "violations": [], "detectable": [], "seeds": []}
+        for condition in condition_specs
+    }
+    detected = {condition: 0 for condition in condition_specs}
+    seed = CALIBRATION_SEED_START
+    while any(count < CALIBRATION_RUNS for count in detected.values()):
+        generated = source.generate(candidate, seed)
+        table = generated.as_mapping()
+        if law_holds(table, candidate):
+            raise AssertionError("structured-null generator produced a true target law")
+        for condition in condition_specs:
+            if detected[condition] >= CALIBRATION_RUNS:
+                continue
+            regime, noise, mode = condition
+            train, _held_out = split(table, seed, regime)
+            observed = observations(train, seed, repeats=REPEATS, noise=noise)
+            facts = _resolved_facts(
+                _support_rows(observed), mode, DEFAULT_EVIDENCE_POLICY,
+            )
+            checks = candidate.enumerate_checks(facts, 8)
+            independent = independent_checks(checks)
+            detectable = _is_detectable(generated.changed_keys, table, facts)
+            bucket = buffers[condition]
+            bucket["independent"].append(len(independent))
+            bucket["violations"].append(sum(check.violates for check in checks))
+            bucket["detectable"].append(detectable)
+            bucket["seeds"].append(seed)
+            detected[condition] += int(detectable)
+        seed += 1
 
-            for regime, noise, mode in condition_specs:
-                condition_id = f"{source.source_id}|r{regime}|noise-{noise:.2f}|{mode}"
-                bucket = buffers[(regime, noise, mode)]
-                cell = CalibrationCell(
-                    candidate.law_id, condition_id,
-                    tuple(bucket["independent"]), tuple(bucket["violations"]),
-                )
-                all_cells.append(cell)
-                metrics.append({
-                    "law_id": candidate.law_id,
-                    "source": source.source_id,
-                    "regime": regime,
-                    "noise": noise,
-                    "mode": mode,
-                    "runs": len(cell.independent_counts),
-                    "independent_min": min(cell.independent_counts),
-                    "independent_mean": _mean(cell.independent_counts),
-                    "independent_max": max(cell.independent_counts),
-                    "runs_with_violations": sum(v > 0 for v in cell.violations),
-                })
-        print(f"Collected structured-null outcomes for {candidate.law_id}")
-
-    thresholds = select_k_l_table(all_cells, minimum_runs=CALIBRATION_RUNS)
-    threshold_rows = []
-    for row, cell in zip(metrics, all_cells):
-        k_l = thresholds.get(cell.law_id)
-        hits = (sum(count >= k_l and violations == 0 for count, violations in zip(
-            cell.independent_counts, cell.violations,
-        )) if k_l is not None else None)
-        row["outcome_digest"] = sha256(json.dumps(
-            (cell.independent_counts, cell.violations), separators=(",", ":"),
-        ).encode("utf-8")).hexdigest()
-        row.update({
-            "k_l": k_l,
-            "false_accepts_at_k_l": hits,
-            "cp_upper_at_k_l": (
-                clopper_pearson_upper(hits, len(cell.independent_counts))
-                if hits is not None else None
+    cells = []
+    rows = []
+    for regime, noise, mode in condition_specs:
+        condition = (regime, noise, mode)
+        condition_id = f"{source.source_id}|r{regime}|noise-{noise:.2f}|{mode}"
+        bucket = buffers[condition]
+        cell = CalibrationCell(
+            candidate.law_id, condition_id,
+            tuple(bucket["independent"]), tuple(bucket["violations"]),
+            tuple(bucket["detectable"]),
+        )
+        cells.append(cell)
+        rows.append({
+            "law_id": candidate.law_id,
+            "source": source.source_id,
+            "condition_id": condition_id,
+            "regime": regime,
+            "noise": noise,
+            "mode": mode,
+            "attempts": len(bucket["independent"]),
+            "detectable_runs": sum(cell.detectable),
+            "undetectable_runs": len(cell.detectable) - sum(cell.detectable),
+            "independent_min_detectable": min(
+                (n for n, flag in zip(cell.independent_counts, cell.detectable) if flag),
+                default=0,
             ),
+            "independent_mean_detectable": _mean(
+                [n for n, flag in zip(cell.independent_counts, cell.detectable) if flag]
+            ),
+            "independent_max_detectable": max(
+                (n for n, flag in zip(cell.independent_counts, cell.detectable) if flag),
+                default=0,
+            ),
+            "runs_with_violations_detectable": sum(
+                v > 0 for v, flag in zip(cell.violations, cell.detectable) if flag
+            ),
+            "seed_start": bucket["seeds"][0],
+            "seed_end": bucket["seeds"][-1],
+        })
+    return source.source_id, tuple(cells), tuple(rows)
+
+
+def _run_source_family(task):
+    """Worker: direct family-wise FWER on detectable and inductive-risk strata."""
+    target_candidate, source, thresholds = task
+    rows = []
+    for regime, noise, mode in _conditions():
+        detectable_runs = undetectable_runs = 0
+        detectable_hits = undetectable_hits = attempts = 0
+        seed = CALIBRATION_SEED_START
+        while detectable_runs < CALIBRATION_RUNS:
+            generated = source.generate(target_candidate, seed)
+            table = generated.as_mapping()
+            train, _held_out = split(table, seed, regime)
+            observed = observations(train, seed, repeats=REPEATS, noise=noise)
+            facts = _resolved_facts(
+                _support_rows(observed), mode, DEFAULT_EVIDENCE_POLICY,
+            )
+            is_detectable = _is_detectable(generated.changed_keys, table, facts)
+            any_false_accept = _family_false_accepts(table, facts, thresholds)
+            attempts += 1
+            if is_detectable:
+                detectable_runs += 1
+                detectable_hits += int(any_false_accept)
+            else:
+                undetectable_runs += 1
+                undetectable_hits += int(any_false_accept)
+            seed += 1
+        upper = clopper_pearson_upper(detectable_hits, detectable_runs)
+        rows.append({
+            "target_law_id": target_candidate.law_id,
+            "source": source.source_id,
+            "regime": regime,
+            "noise": noise,
+            "mode": mode,
+            "attempts": attempts,
+            "detectable_runs": detectable_runs,
+            "undetectable_runs": undetectable_runs,
+            "family_false_accepts_detectable": detectable_hits,
+            "family_cp_upper_95_detectable": upper,
+            "family_alpha": M6_FAMILY_ALPHA,
+            "passes_detectable_fwer": upper <= M6_FAMILY_ALPHA,
+            "family_false_accepts_undetectable": undetectable_hits,
+            "undetectable_family_acceptance_rate": (
+                undetectable_hits / undetectable_runs if undetectable_runs else None
+            ),
+            "seed_start": CALIBRATION_SEED_START,
+            "seed_end": seed - 1,
+        })
+    return source.source_id, tuple(rows)
+
+
+def _write_csv(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=tuple(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def merge_source_results(main_results):
+    """Merge independent source-worker results in canonical, input-order-free order."""
+    ordered = sorted(main_results, key=lambda result: result[0])
+    cells = sorted(
+        (cell for _source_id, source_cells, _rows in ordered for cell in source_cells),
+        key=lambda cell: (cell.law_id, cell.condition_id),
+    )
+    rows = sorted(
+        (row for _source_id, _source_cells, source_rows in ordered for row in source_rows),
+        key=lambda row: (row["law_id"], row["condition_id"]),
+    )
+    return cells, rows
+
+
+def run_registered_calibration(
+    output_dir: str | Path, *, workers: int | None = None,
+) -> tuple[FrozenKTable, tuple[dict, ...]]:
+    """Run registered structured-null calibration, parallelized by source.
+
+    Each condition collects 10,000 *detectable* trials; skipped undetectable
+    trials are retained as a separate inductive-risk stratum. Source task order,
+    worker result merge, and CSV row order are deterministic.
+    """
+    if workers is None:
+        workers = max(1, (os.cpu_count() or 1) // 2)
+    if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
+        raise ValueError("workers must be a positive integer")
+    tasks = sorted(
+        ((candidate, source) for candidate in M6_CANDIDATES
+         for source in structured_null_sources(candidate)),
+        key=lambda item: (item[1].source_id, item[0].law_id),
+    )
+    if len({source.source_id for _candidate, source in tasks}) != len(tasks):
+        raise ValueError("structured-null source IDs must be unique across candidates")
+    with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
+        main_results = list(pool.map(_run_source_main, tasks))
+    all_cells, base_metrics = merge_source_results(main_results)
+    thresholds = select_k_l_table(all_cells, minimum_runs=CALIBRATION_RUNS)
+
+    thresholds_by_condition = {
+        (cell.law_id, cell.condition_id): (thresholds.get(cell.law_id), cell)
+        for cell in all_cells
+    }
+    metrics = []
+    threshold_rows = []
+    for row in base_metrics:
+        k_l, cell = thresholds_by_condition[(row["law_id"], row["condition_id"])]
+        detectable = [
+            (count, violations) for count, violations, flag in zip(
+                cell.independent_counts, cell.violations, cell.detectable,
+            ) if flag
+        ]
+        undetectable = [
+            (count, violations) for count, violations, flag in zip(
+                cell.independent_counts, cell.violations, cell.detectable,
+            ) if not flag
+        ]
+        detectable_hits = (
+            sum(count >= k_l and violations == 0 for count, violations in detectable)
+            if k_l is not None else None
+        )
+        undetectable_hits = (
+            sum(count >= k_l and violations == 0 for count, violations in undetectable)
+            if k_l is not None else None
+        )
+        outcome_digest = sha256(json.dumps(
+            (cell.independent_counts, cell.violations, cell.detectable),
+            separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        metrics.append({
+            **row,
+            "k_l": k_l,
+            "detectable_false_accepts_at_k_l": detectable_hits,
+            "detectable_cp_upper_95_at_k_l": (
+                clopper_pearson_upper(detectable_hits, len(detectable))
+                if detectable_hits is not None else None
+            ),
+            "undetectable_acceptances_at_k_l": undetectable_hits,
+            "undetectable_acceptance_rate_at_k_l": (
+                undetectable_hits / len(undetectable)
+                if undetectable_hits is not None and undetectable else None
+            ),
+            "outcome_digest": outcome_digest,
             "threshold_digest": thresholds.digest,
             "calibration_digest": thresholds.calibration_digest,
         })
-        maximum_count = max(cell.independent_counts)
-        candidate_ks = {4}
-        candidate_ks.update(
-            count + 1 for count in cell.independent_counts
-            if 4 <= count < maximum_count
-        )
-        for tested_k in sorted(candidate_ks):
+        detected_counts = [count for count, _violations in detectable]
+        possible_ks = {M6_MIN_CHECKS}
+        maximum_count = max(detected_counts, default=0)
+        possible_ks.update(count + 1 for count in detected_counts
+                           if M6_MIN_CHECKS <= count < maximum_count)
+        for tested_k in sorted(possible_ks):
             false_accepts = sum(
                 count >= tested_k and violations == 0
-                for count, violations in zip(cell.independent_counts, cell.violations)
+                for count, violations in detectable
             )
-            upper = clopper_pearson_upper(
-                false_accepts, len(cell.independent_counts),
-            )
+            upper = clopper_pearson_upper(false_accepts, len(detectable))
             threshold_rows.append({
                 "law_id": cell.law_id,
                 "condition_id": cell.condition_id,
                 "k_tested": tested_k,
-                "runs": len(cell.independent_counts),
+                "detectable_runs": len(detectable),
                 "false_accepts": false_accepts,
                 "cp_upper_95": upper,
                 "per_law_alpha": M6_PER_LAW_ALPHA,
                 "passes": upper <= M6_PER_LAW_ALPHA,
             })
 
-    # The direct per-run FWER criterion evaluates the whole 21-law family on
-    # every structured-null table after the per-law thresholds are frozen.
-    familywise_rows = []
-    for target_candidate in M6_CANDIDATES:
-        for source in structured_null_sources(target_candidate):
-            for regime, noise, mode in condition_specs:
-                false_accepts = 0
-                for seed in range(CALIBRATION_SEED_START, CALIBRATION_SEED_STOP + 1):
-                    generated = source.generate(target_candidate, seed)
-                    table = generated.as_mapping()
-                    train, _held_out = split(table, seed, regime)
-                    observed = observations(train, seed, repeats=REPEATS, noise=noise)
-                    facts = _resolved_facts(
-                        _support_rows(observed), mode, DEFAULT_EVIDENCE_POLICY,
-                    )
-                    false_accepts += _family_false_accepts(table, facts, thresholds)
-                upper = clopper_pearson_upper(false_accepts, CALIBRATION_RUNS)
-                familywise_rows.append({
-                    "target_law_id": target_candidate.law_id,
-                    "source": source.source_id,
-                    "regime": regime,
-                    "noise": noise,
-                    "mode": mode,
-                    "runs": CALIBRATION_RUNS,
-                    "family_false_accepts": false_accepts,
-                    "family_cp_upper_95": upper,
-                    "family_alpha": M6_FAMILY_ALPHA,
-                    "passes": upper <= M6_FAMILY_ALPHA,
-                })
-            print(f"Checked full-family FWER on {target_candidate.law_id}/{source.source_id}")
+    family_tasks = sorted(
+        ((candidate, source, thresholds) for candidate in M6_CANDIDATES
+         for source in structured_null_sources(candidate)),
+        key=lambda item: (item[1].source_id, item[0].law_id),
+    )
+    with ProcessPoolExecutor(max_workers=min(workers, len(family_tasks))) as pool:
+        family_results = list(pool.map(_run_source_family, family_tasks))
+    familywise_rows = sorted(
+        (row for _source_id, rows in family_results for row in rows),
+        key=lambda row: (row["target_law_id"], row["source"], row["regime"], row["noise"]),
+    )
 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    if metrics:
-        with (output_path / "m6_structured_calibration.csv").open(
-            "w", newline="", encoding="utf-8",
-        ) as stream:
-            writer = csv.DictWriter(stream, fieldnames=tuple(metrics[0]))
-            writer.writeheader()
-            writer.writerows(metrics)
-    if threshold_rows:
-        with (output_path / "m6_calibration_thresholds.csv").open(
-            "w", newline="", encoding="utf-8",
-        ) as stream:
-            writer = csv.DictWriter(stream, fieldnames=tuple(threshold_rows[0]))
-            writer.writeheader()
-            writer.writerows(threshold_rows)
-    if familywise_rows:
-        with (output_path / "m6_structured_fwer.csv").open(
-            "w", newline="", encoding="utf-8",
-        ) as stream:
-            writer = csv.DictWriter(stream, fieldnames=tuple(familywise_rows[0]))
-            writer.writeheader()
-            writer.writerows(familywise_rows)
-    with (output_path / "m6_k_l.csv").open(
-        "w", newline="", encoding="utf-8",
-    ) as stream:
+    _write_csv(output_path / "m6_structured_calibration.csv", metrics)
+    _write_csv(output_path / "m6_calibration_thresholds.csv", threshold_rows)
+    _write_csv(output_path / "m6_structured_fwer.csv", familywise_rows)
+    with (output_path / "m6_k_l.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(("law_id", "k_l", "calibration_digest", "threshold_digest"))
         for law_id, k_l in thresholds.entries:
@@ -225,12 +340,14 @@ def run_registered_calibration(output_dir: str | Path) -> tuple[FrozenKTable, tu
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true",
-                        help="run all registered structured-null conditions (10,000 seeds each)")
+                        help="run all conditions until each has 10,000 detectable trials")
     parser.add_argument("--output-dir", default="results/m6_calibration")
+    parser.add_argument("--workers", type=int, default=None,
+                        help="source workers (default: half of reported logical CPUs)")
     args = parser.parse_args()
     if not args.run:
         parser.error("pass --run to execute the registered 10,000-seed calibration")
-    run_registered_calibration(args.output_dir)
+    run_registered_calibration(args.output_dir, workers=args.workers)
 
 
 if __name__ == "__main__":

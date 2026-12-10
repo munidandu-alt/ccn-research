@@ -189,14 +189,42 @@ def test_k_l_selection_uses_smallest_passing_threshold_across_all_conditions():
     )
     assert thresholds.get("ASSOCIATIVITY") == 5
     assert thresholds.get("COMMUTATIVITY") == 4
+    assert all(thresholds.get(candidate.law_id) == 4 for candidate in M6_CANDIDATES
+               if candidate.law_id.startswith(("IDENTITY:", "IDEMPOTENCE",
+                                                "PROJECTION:", "CONSTANT:")))
     assert len(thresholds.digest) == 64
+
+
+def test_k_l_uses_only_detectable_trials_and_reports_separate_undetectable_outcomes():
+    cells = []
+    for candidate in M6_CANDIDATES:
+        if candidate.law_id == "ASSOCIATIVITY":
+            counts = (4, 4, 4, 4, 4, 4, 4, 4)
+            violations = (1, 1, 1, 1, 0, 0, 0, 0)
+        elif candidate.law_id.startswith(("IDENTITY:", "IDEMPOTENCE",
+                                          "PROJECTION:", "CONSTANT:")):
+            counts = (4, 4, 4, 4, 4, 4, 4, 4)
+            violations = (1, 1, 1, 1, 0, 0, 0, 0)
+        else:
+            counts, violations = (5, 5, 5, 5), (1, 1, 1, 1)
+        detectable = (
+            (True,) * len(counts) if candidate.law_id == "COMMUTATIVITY"
+            else (True,) * (len(counts) // 2) + (False,) * (len(counts) // 2)
+        )
+        cells.append(CalibrationCell(
+            candidate.law_id, "detectability-control", counts, violations, detectable,
+        ))
+    thresholds = select_k_l_table(
+        cells, minimum_runs=4, per_law_alpha=0.6,
+    )
+    assert thresholds.get("ASSOCIATIVITY") == 4
 
 
 def test_k_l_selector_rejects_insufficient_calibration_runs():
     cells = tuple(CalibrationCell(
         candidate.law_id, "short", (4,), (0,),
     ) for candidate in M6_CANDIDATES)
-    with pytest.raises(ValueError, match="insufficient runs"):
+    with pytest.raises(ValueError, match="insufficient detectable runs"):
         select_k_l_table(cells, minimum_runs=10)
 
 
