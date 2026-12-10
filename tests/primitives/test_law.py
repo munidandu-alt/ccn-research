@@ -6,12 +6,12 @@ import pytest
 from ccn.engine import Engine, Packet, RunStatus
 from ccn.primitives.ev import Ev
 from ccn.primitives.law import (
-    ACCEPTED, REJECTED, RETRACTED, acceptance_status,
-    evaluate_associativity,
+    ACCEPTED, INCONSISTENT, REJECTED, RETRACTED, acceptance_status,
+    evaluate_associativity, update_law_record,
 )
 from ccn.primitives.signals import SignalKind, encode_law_observation
 from experiments.worlds_m12 import REGIMES, WORLDS, observations, split, world
-from conftest import primitive_engine
+from conftest import OverflowSource, ProbeCell, primitive_engine
 
 
 def supports(rows):
@@ -102,6 +102,82 @@ def test_ev_law_record_retraction_increments_version():
     assert retracted.version == accepted.version + 1
     assert retracted.retractions == 1
     assert retracted.violations > 0
+
+    # Adding the original value makes (0, 0) conflicting and can remove that
+    # violating check. The terminal retraction must not be undone.
+    _learn_feedback(engine, ((0, 0, 0, 1),))
+    still_retracted = evaluator.get_law_record(engine.persistent_state("ev"))
+    assert still_retracted.status == RETRACTED
+    assert still_retracted.version == retracted.version + 1
+    assert (0, 0) in still_retracted.conflicting_keys
+
+
+def test_clean_conflicting_key_is_inconsistent_and_noop_does_not_version():
+    record = update_law_record(
+        None, ((0, 0, 0, 1), (0, 0, 1, 1)), mode="clean", domain_size=2,
+    )
+    assert record.status == INCONSISTENT
+    assert record.conflicting_keys == ((0, 0),)
+    assert update_law_record(
+        record, (), mode="clean", domain_size=2,
+    ) is record
+
+
+def test_noisy_terminal_retraction_cannot_be_reaccepted_in_same_run():
+    evaluator = Ev("ev", law_mode="noisy", law_domain_size=8)
+    engine = primitive_engine(
+        [evaluator], [(None, "ev", SignalKind.LAW_OBSERVATION.value)],
+    )
+    correct = tuple((a, b, a, 16) for a in range(8) for b in range(8))
+    _learn_feedback(engine, correct)
+    accepted = evaluator.get_law_record(engine.persistent_state("ev"))
+    assert accepted.status == ACCEPTED
+    assert len(accepted.checks) >= 20
+
+    # Equal conflicting support makes every key unresolved, retracting the
+    # previously accepted law. More correct support resolves them again, but
+    # terminal decisions cannot be reversed within this engine run.
+    contradictory = tuple((a, b, (a + 1) % 8, 16) for a in range(8) for b in range(8))
+    _learn_feedback(engine, contradictory)
+    retracted = evaluator.get_law_record(engine.persistent_state("ev"))
+    assert retracted.status == RETRACTED
+    assert len(retracted.conflicting_keys) == 64
+
+    reinforcement = tuple((a, b, a, 64) for a in range(8) for b in range(8))
+    _learn_feedback(engine, reinforcement)
+    remains_retracted = evaluator.get_law_record(engine.persistent_state("ev"))
+    assert remains_retracted.status == RETRACTED
+    assert remains_retracted.version > retracted.version
+    assert len(remains_retracted.checks) >= 20
+
+
+def test_incomplete_law_feedback_is_dropped_and_counted():
+    evaluator = Ev("ev", output_target="sink", law_mode="clean", law_domain_size=2)
+    source = OverflowSource(
+        "source", "ev", kind=SignalKind.LAW_OBSERVATION.value,
+    )
+    sink = ProbeCell("sink")
+    engine = primitive_engine(
+        [source, evaluator, sink],
+        [(None, "source", "start"),
+         (None, "ev", SignalKind.LAW_OBSERVATION.value),
+         ("source", "ev", SignalKind.LAW_OBSERVATION.value)],
+        mailbox_capacity=1,
+    )
+    engine.inject("source", "start")
+    activity = engine.run_until_quiescent()
+    assert activity.status is RunStatus.INCOMPLETE
+    assert engine.episode_incomplete
+
+    engine.end_episode([Packet(
+        None, "ev", SignalKind.LAW_OBSERVATION.value,
+        encode_law_observation(0, 1, 0),
+    )])
+    feedback = engine.run_until_quiescent()
+    assert feedback.status is RunStatus.INCOMPLETE
+    record = evaluator.get_law_record(engine.persistent_state("ev"))
+    assert record.incomplete_feedback_drops == 1
+    assert record.fact_supports == ()
 
 
 def test_law_observation_codec_round_trips_support():

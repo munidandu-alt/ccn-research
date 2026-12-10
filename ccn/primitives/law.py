@@ -9,8 +9,10 @@ PENDING = "PENDING"
 ACCEPTED = "ACCEPTED"
 REJECTED = "REJECTED"
 RETRACTED = "RETRACTED"
+INCONSISTENT = "INCONSISTENT"
 LAW_ID = "ASSOCIATIVITY"
-STATE_TAG = "m5-associativity-v1"
+STATE_TAG = "m5-associativity-v2"
+LEGACY_STATE_TAG = "m5-associativity-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +205,8 @@ class LawRecord:
     independent_triples: tuple[tuple[int, int, int], ...]
     violations: int
     retractions: int = 0
+    conflicting_keys: tuple[tuple[int, int], ...] = ()
+    incomplete_feedback_drops: int = 0
 
     @property
     def law_id(self) -> str:
@@ -216,22 +220,33 @@ class LawRecord:
         return (
             STATE_TAG, self.version, self.status, self.mode, self.domain_size,
             self.fact_supports, check_state, self.independent_triples,
-            self.violations, self.retractions,
+            self.violations, self.retractions, self.conflicting_keys,
+            self.incomplete_feedback_drops,
         )
 
     @classmethod
     def from_state(cls, state: tuple) -> "LawRecord | None":
         if not state:
             return None
-        if not isinstance(state, tuple) or len(state) != 10 or state[0] != STATE_TAG:
+        if not isinstance(state, tuple) or state[0] not in (STATE_TAG, LEGACY_STATE_TAG):
             raise ValueError("Invalid M5 law-record state")
-        _, version, status, mode, domain_size, supports, checks_raw, independent, violations, retractions = state
+        if state[0] == LEGACY_STATE_TAG and len(state) == 10:
+            (_, version, status, mode, domain_size, supports, checks_raw,
+             independent, violations, retractions) = state
+            conflicts, incomplete_drops = (), 0
+        elif state[0] == STATE_TAG and len(state) == 12:
+            (_, version, status, mode, domain_size, supports, checks_raw,
+             independent, violations, retractions, conflicts,
+             incomplete_drops) = state
+        else:
+            raise ValueError("Invalid M5 law-record state")
         checks = tuple(
             AssociativityCheck(tuple(triple), tuple(tuple(key) for key in keys), left, right)
             for triple, keys, left, right in checks_raw
         )
         return cls(version, status, mode, domain_size, supports, checks,
-                   independent, violations, retractions)
+                   independent, violations, retractions,
+                   tuple(tuple(key) for key in conflicts), incomplete_drops)
 
 
 def update_law_record(
@@ -239,22 +254,75 @@ def update_law_record(
     fact_supports: tuple[tuple[int, int, int, int], ...],
     *, mode: str, domain_size: int,
 ) -> LawRecord:
-    """Re-evaluate new cumulative evidence and retract stale acceptance."""
+    """Merge evidence, preserve terminal decisions, and version content changes."""
     prior_supports = () if previous is None else previous.fact_supports
     merged = merge_fact_supports(prior_supports, fact_supports, domain_size)
     result = evaluate_associativity(merged, domain_size=domain_size, mode=mode)
-    status = acceptance_status(
+    candidate_status = acceptance_status(
         mode, len(result.checks), result.independent_zero_violations,
         result.violations,
     )
+    by_key: dict[tuple[int, int], set[int]] = {}
+    for left, right, value, _ in merged:
+        by_key.setdefault((left, right), set()).add(value)
+    conflicts = tuple(key for key, values in sorted(by_key.items()) if len(values) > 1)
+    if mode == "clean" and conflicts:
+        candidate_status = INCONSISTENT
+
     was_accepted = previous is not None and previous.status == ACCEPTED
     retractions = 0 if previous is None else previous.retractions
-    if was_accepted and status != ACCEPTED:
-        status = RETRACTED
+    terminal = {REJECTED, INCONSISTENT, RETRACTED}
+    if previous is not None and previous.status in terminal:
+        status = previous.status
+    elif was_accepted and candidate_status != ACCEPTED:
+        status = candidate_status if candidate_status == INCONSISTENT else RETRACTED
         retractions += 1
-    version = 1 if previous is None else previous.version + 1
-    return LawRecord(
-        version, status, mode, domain_size, merged, result.checks,
+    else:
+        status = candidate_status
+    updated = LawRecord(
+        0 if previous is None else previous.version, status, mode, domain_size,
+        merged, result.checks,
         tuple(check.triple for check in result.independent_checks),
-        result.violations, retractions,
+        result.violations, retractions, conflicts,
+        0 if previous is None else previous.incomplete_feedback_drops,
+    )
+    if previous is not None and _record_content(updated) == _record_content(previous):
+        return previous
+    return LawRecord(
+        1 if previous is None else previous.version + 1,
+        updated.status, updated.mode, updated.domain_size, updated.fact_supports,
+        updated.checks, updated.independent_triples, updated.violations,
+        updated.retractions, updated.conflicting_keys,
+        updated.incomplete_feedback_drops,
+    )
+
+
+def _record_content(record: LawRecord) -> tuple:
+    return (
+        record.status, record.mode, record.domain_size, record.fact_supports,
+        record.checks, record.independent_triples, record.violations,
+        record.retractions, record.conflicting_keys,
+        record.incomplete_feedback_drops,
+    )
+
+
+def record_incomplete_feedback(
+    previous: LawRecord | None, dropped_observations: int, *, mode: str,
+    domain_size: int,
+) -> LawRecord:
+    """Keep evidence unchanged and record how many learning observations were dropped."""
+    if not isinstance(dropped_observations, int) or isinstance(dropped_observations, bool) or dropped_observations < 1:
+        raise ValueError("dropped_observations must be a positive integer")
+    is_new_record = previous is None
+    if previous is None:
+        updated = update_law_record(None, (), mode=mode, domain_size=domain_size)
+        previous = updated
+    count = previous.incomplete_feedback_drops + dropped_observations
+    if count == previous.incomplete_feedback_drops:
+        return previous
+    return LawRecord(
+        previous.version + (0 if is_new_record else 1), previous.status, previous.mode,
+        previous.domain_size, previous.fact_supports, previous.checks,
+        previous.independent_triples, previous.violations, previous.retractions,
+        previous.conflicting_keys, count,
     )

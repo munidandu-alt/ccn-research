@@ -6,7 +6,7 @@ from .signals import (
     SignalErrorCode, SignalKind, _EVIDENCE_KINDS, decode_composition_proof,
     decode_evidence, decode_law_observation,
 )
-from .law import LawRecord, update_law_record
+from .law import LawRecord, record_incomplete_feedback, update_law_record
 
 CP_CELL_TYPE = "ccn.primitives.cp.Cp"
 GT_CELL_TYPE = "ccn.primitives.gt.Gt"
@@ -257,10 +257,20 @@ class Ev:
 
     def learn(self, feedback, persistent_state, operation_budget):
         """Update the associativity record only from post-episode observations."""
-        if self.law_mode is None or not feedback or any(
-            packet.episode_incomplete for packet in feedback
-        ):
+        if self.law_mode is None or not feedback:
             return CellResult((), max(1, len(feedback)), persistent_state)
+        previous = LawRecord.from_state(persistent_state)
+        if any(packet.episode_incomplete for packet in feedback):
+            dropped = sum(
+                packet.kind == SignalKind.LAW_OBSERVATION.value for packet in feedback
+            )
+            if not dropped:
+                return CellResult((), max(1, len(feedback)), persistent_state)
+            record = record_incomplete_feedback(
+                previous, dropped, mode=self.law_mode,
+                domain_size=self.law_domain_size,
+            )
+            return CellResult((), max(1, len(feedback)), record.to_state())
         incoming = []
         for packet in feedback:
             if packet.kind != SignalKind.LAW_OBSERVATION.value:
@@ -275,7 +285,6 @@ class Ev:
         if not incoming:
             return CellResult((), max(1, len(feedback)), persistent_state)
 
-        previous = LawRecord.from_state(persistent_state)
         record = update_law_record(
             previous, tuple(incoming), mode=self.law_mode,
             domain_size=self.law_domain_size,
