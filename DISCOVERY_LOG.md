@@ -164,3 +164,47 @@ P2 improves. Otherwise it is **reverted** and logged.
   evidence-gated verification path itself; reducing it means changing Gt/In/Ev or the
   trust wiring, which this sprint's rules exclude. Recorded as M7 design input.
 - Decision: kept (P2 improved, invariant holds).
+
+CI note: the cycle 3 push (99f7b15) failed CI because the new `candidates` docstring
+contained the string "experiments." inside `ccn/primitives`, which
+`test_primitives_do_not_reference_or_import_experiments_modules` forbids. The docstring
+was reworded in the next commit; the test is unchanged.
+
+### Cycle 4: H-split, cell children versus flat thread pool (dev seeds) — NOT ADOPTED
+
+- Hypothesis (H-split, preregistered): splitting the 8 candidate values across child
+  cells with budget slices resolves more exhausted S queries and lowers critical-path
+  depth at equal total work, compared with a flat thread pool using the same split.
+- Change: new `experiments/perf_split.py` (no change to M5 or to primitives). Cell
+  version = parent cell + 8 child cells in the real `Engine`; flat version = the same 8
+  slice searches in a `ThreadPoolExecutor`; both merge with the same rule. Reference
+  "pooled" = current single Cp search sharing the whole budget. Slices = total // 8.
+- Delta (dev seeds; `results/perf/split/`):
+
+| Query set | Total budget | Resolved cell / flat / pooled | Mean total ops cell / flat / pooled | Mean critical-path ops cell / flat / pooled |
+| --- | --- | --- | --- | --- |
+| 34 still-exhausted after cycle 3 | 20,000 (equal work) | 0 / 0 / 1 | 9,868 / 9,859 / 20,000 | 2,518 / 2,516 / 20,000 |
+| 343 baseline-exhausted | 20,000 (equal work) | 36 / 36 / 310 | 9,761 / 9,752 / 9,758 | 2,496 / 2,494 / 9,758 |
+| 34 still-exhausted | 160,000 (8x, not equal work) | 28 / 28 / 33 | 37,516 / 37,507 / 42,853 | 17,142 / 17,140 / 42,853 |
+| 343 baseline-exhausted | 160,000 (8x, not equal work) | 320 / 320 / 342 | 18,268 / 18,259 / 12,023 | 6,544 / 6,542 / 12,023 |
+
+  0 outcomes differ from `cm_exact` in any version.
+- Reading: cell and flat are identical on resolution and within 9 ops (total) and 2 ops
+  (critical path), the cell version slightly worse because of packet charges. Equal
+  slices resolve far fewer queries than the pooled search (36 vs 310 of 343) because a
+  slice cannot use budget an easy candidate left unused. Splitting does cut critical-path
+  ops about 3.9x versus pooled, but the flat thread pool gets exactly the same cut, so it
+  is a parallelism effect, not a cellular one. Cell/flat ratio is 1.00 on all three
+  metrics, far from the 2x kill threshold.
+- Decision: splitting not adopted into M5. Held-out confirmation at final verification.
+
+### Cycle 5: one-sided generalized propagation — REVERTED
+
+- Hypothesis: also pruning when only one premise of a triple is fixed (keep values of the
+  other premise for which `(a.b).c` and `a.(b.c)` can still agree) is sound, keeps the
+  completion set, and shrinks the search tree enough to resolve more S queries.
+- Change: extra branch in `propagate`, charging one op per value examined.
+- Delta (dev): **I1 violated on 10 queries** (previously answered, now exhausted). Cp
+  search ops 14.6M → 29.4M; P2 34 → 179; paired P1 ratio 0.963. The extra checks cost
+  more than the pruning saves. One test failed (the cycle-3 docstring CI issue above).
+- Decision: reverted.

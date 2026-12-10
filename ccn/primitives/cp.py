@@ -19,7 +19,7 @@ def _associative_completions(facts, domain_size, target, budget, candidates=None
     """Return target values compatible with an associative completion.
 
     Stops after the second supported value (enough for AMBIGUOUS). ``candidates``
-    restricts the values tried (default: all), for split-search experiments.
+    restricts the values tried (default: all), for split-search runs.
     """
     operations = 0
 
