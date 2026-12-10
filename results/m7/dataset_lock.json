@@ -1,0 +1,555 @@
+{
+  "checks": {
+    "block_id_count": {
+      "expected": 575061,
+      "observed": 575061,
+      "pass": true
+    },
+    "block_id_sets_match": {
+      "label_ids": 575061,
+      "labels_equals_raw_and_preprocessed": true,
+      "pass": true,
+      "preprocessed_ids": 575061,
+      "raw_ids": 575061
+    },
+    "label_counts": {
+      "expected": {
+        "Anomaly": 16838,
+        "Normal": 558223
+      },
+      "observed": {
+        "Anomaly": 16838,
+        "Normal": 558223
+      },
+      "pass": true
+    },
+    "overall_parity": {
+      "agree_blocks": 575061,
+      "agreement_fraction": 1.0,
+      "minimum_fraction": 0.999,
+      "mismatch_blocks": 0,
+      "pass": true,
+      "total_blocks": 575061
+    },
+    "raw_line_count": {
+      "expected": 11175629,
+      "observed": 11175629,
+      "pass": true
+    },
+    "templates": {
+      "expected": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E7",
+        "E8",
+        "E9",
+        "E10",
+        "E11",
+        "E12",
+        "E13",
+        "E14",
+        "E15",
+        "E16",
+        "E17",
+        "E18",
+        "E19",
+        "E20",
+        "E21",
+        "E22",
+        "E23",
+        "E24",
+        "E25",
+        "E26",
+        "E27",
+        "E28",
+        "E29"
+      ],
+      "observed": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E7",
+        "E8",
+        "E9",
+        "E10",
+        "E11",
+        "E12",
+        "E13",
+        "E14",
+        "E15",
+        "E16",
+        "E17",
+        "E18",
+        "E19",
+        "E20",
+        "E21",
+        "E22",
+        "E23",
+        "E24",
+        "E25",
+        "E26",
+        "E27",
+        "E28",
+        "E29"
+      ],
+      "pass": true
+    },
+    "zenodo_zip_md5": {
+      "expected": "76a24b4d9a6164d543fb275f89773260",
+      "observed": "76a24b4d9a6164d543fb275f89773260",
+      "pass": true
+    }
+  },
+  "dataset": "Loghub HDFS_v1",
+  "manifest": {
+    "columns": [
+      "block_id",
+      "window"
+    ],
+    "encoding": "UTF-8",
+    "gzip_compresslevel": 9,
+    "gzip_mtime": 0,
+    "line_ending": "LF",
+    "path": "results/m7/split_manifest.csv.gz",
+    "sha256": "bf5009e1239863d9e4d3f7cdd26ee14d30120f4c59ea798254b418b2583ab5e4"
+  },
+  "parity": {
+    "definition": "exact equality of the per-block event-ID sequence",
+    "holdout": {
+      "agree_blocks": 113242,
+      "mismatch_blocks": 0,
+      "total_blocks": 113242
+    },
+    "mismatch_categories_train_calibration_only": {
+      "calibration": {},
+      "train": {}
+    },
+    "overall_agree_blocks": 575061,
+    "overall_blocks": 575061,
+    "overall_mismatch_blocks": 0,
+    "regex_source": "HDFS.log_templates.csv",
+    "scope": "all blocks; holdout mismatch details are suppressed"
+  },
+  "per_event_statistics": {
+    "calibration": {
+      "E1": {
+        "block_frequency": 5,
+        "occurrence_count": 10
+      },
+      "E10": {
+        "block_frequency": 30,
+        "occurrence_count": 57
+      },
+      "E11": {
+        "block_frequency": 114788,
+        "occurrence_count": 344416
+      },
+      "E12": {
+        "block_frequency": 13,
+        "occurrence_count": 17
+      },
+      "E13": {
+        "block_frequency": 98,
+        "occurrence_count": 294
+      },
+      "E14": {
+        "block_frequency": 25,
+        "occurrence_count": 77
+      },
+      "E15": {
+        "block_frequency": 22,
+        "occurrence_count": 42
+      },
+      "E16": {
+        "block_frequency": 1748,
+        "occurrence_count": 1949
+      },
+      "E17": {
+        "block_frequency": 1,
+        "occurrence_count": 1
+      },
+      "E18": {
+        "block_frequency": 1755,
+        "occurrence_count": 1974
+      },
+      "E19": {
+        "block_frequency": 3,
+        "occurrence_count": 4
+      },
+      "E2": {
+        "block_frequency": 4166,
+        "occurrence_count": 4260
+      },
+      "E20": {
+        "block_frequency": 1909,
+        "occurrence_count": 2004
+      },
+      "E21": {
+        "block_frequency": 104163,
+        "occurrence_count": 313430
+      },
+      "E22": {
+        "block_frequency": 115707,
+        "occurrence_count": 115707
+      },
+      "E23": {
+        "block_frequency": 103823,
+        "occurrence_count": 312042
+      },
+      "E24": {
+        "block_frequency": 0,
+        "occurrence_count": 0
+      },
+      "E25": {
+        "block_frequency": 1755,
+        "occurrence_count": 1974
+      },
+      "E26": {
+        "block_frequency": 114784,
+        "occurrence_count": 347617
+      },
+      "E27": {
+        "block_frequency": 175,
+        "occurrence_count": 175
+      },
+      "E28": {
+        "block_frequency": 4,
+        "occurrence_count": 13
+      },
+      "E29": {
+        "block_frequency": 21,
+        "occurrence_count": 22
+      },
+      "E3": {
+        "block_frequency": 9,
+        "occurrence_count": 1221
+      },
+      "E4": {
+        "block_frequency": 0,
+        "occurrence_count": 0
+      },
+      "E5": {
+        "block_frequency": 115707,
+        "occurrence_count": 347793
+      },
+      "E6": {
+        "block_frequency": 1748,
+        "occurrence_count": 1972
+      },
+      "E7": {
+        "block_frequency": 507,
+        "occurrence_count": 561
+      },
+      "E8": {
+        "block_frequency": 23,
+        "occurrence_count": 25
+      },
+      "E9": {
+        "block_frequency": 114784,
+        "occurrence_count": 344329
+      }
+    },
+    "train": {
+      "E1": {
+        "block_frequency": 0,
+        "occurrence_count": 0
+      },
+      "E10": {
+        "block_frequency": 36,
+        "occurrence_count": 50
+      },
+      "E11": {
+        "block_frequency": 341866,
+        "occurrence_count": 1025586
+      },
+      "E12": {
+        "block_frequency": 13,
+        "occurrence_count": 17
+      },
+      "E13": {
+        "block_frequency": 239,
+        "occurrence_count": 717
+      },
+      "E14": {
+        "block_frequency": 37,
+        "occurrence_count": 76
+      },
+      "E15": {
+        "block_frequency": 16,
+        "occurrence_count": 23
+      },
+      "E16": {
+        "block_frequency": 2879,
+        "occurrence_count": 4359
+      },
+      "E17": {
+        "block_frequency": 8,
+        "occurrence_count": 8
+      },
+      "E18": {
+        "block_frequency": 2894,
+        "occurrence_count": 4393
+      },
+      "E19": {
+        "block_frequency": 1,
+        "occurrence_count": 1
+      },
+      "E2": {
+        "block_frequency": 76033,
+        "occurrence_count": 113251
+      },
+      "E20": {
+        "block_frequency": 3242,
+        "occurrence_count": 3342
+      },
+      "E21": {
+        "block_frequency": 318517,
+        "occurrence_count": 957425
+      },
+      "E22": {
+        "block_frequency": 346112,
+        "occurrence_count": 346112
+      },
+      "E23": {
+        "block_frequency": 317655,
+        "occurrence_count": 953451
+      },
+      "E24": {
+        "block_frequency": 4,
+        "occurrence_count": 4
+      },
+      "E25": {
+        "block_frequency": 2894,
+        "occurrence_count": 4393
+      },
+      "E26": {
+        "block_frequency": 341845,
+        "occurrence_count": 1034379
+      },
+      "E27": {
+        "block_frequency": 628,
+        "occurrence_count": 628
+      },
+      "E28": {
+        "block_frequency": 1250,
+        "occurrence_count": 1261
+      },
+      "E29": {
+        "block_frequency": 22,
+        "occurrence_count": 22
+      },
+      "E3": {
+        "block_frequency": 137416,
+        "occurrence_count": 426284
+      },
+      "E4": {
+        "block_frequency": 129295,
+        "occurrence_count": 356207
+      },
+      "E5": {
+        "block_frequency": 346112,
+        "occurrence_count": 1036535
+      },
+      "E6": {
+        "block_frequency": 2879,
+        "occurrence_count": 4477
+      },
+      "E7": {
+        "block_frequency": 2233,
+        "occurrence_count": 2290
+      },
+      "E8": {
+        "block_frequency": 22,
+        "occurrence_count": 23
+      },
+      "E9": {
+        "block_frequency": 341845,
+        "occurrence_count": 1025510
+      }
+    }
+  },
+  "source_files": {
+    "Event_traces.csv": {
+      "sha256": "68cd80eac007b28f5ca10d8acceb104d61067e74e1c4eef2c6c6015b2d769d3c",
+      "size_bytes": 125412805
+    },
+    "HDFS.log": {
+      "sha256": "0783096174d7832c618337f9609e06e04abd86ddd7089b3c12b407e63bfebc52",
+      "size_bytes": 1577982906
+    },
+    "HDFS.log_templates.csv": {
+      "sha256": "92e5200c9ddd9c38730d1a983c957e2a36b34cf8bd9434a6eba46932b1c3b1d4",
+      "size_bytes": 1607
+    },
+    "HDFS_v1.zip": {
+      "md5": "76a24b4d9a6164d543fb275f89773260",
+      "sha256": "04f919f2185821f23f045dca611a7586429bdabc601bd7b43f30005f8e289b01",
+      "size_bytes": 186645559
+    },
+    "anomaly_label.csv": {
+      "sha256": "1c711ed6c8848fc3243fb4d092f172f31d128c8a6ec7f26ebba72ab931885ed8",
+      "size_bytes": 18637554
+    }
+  },
+  "split": {
+    "blocks_excluded": 0,
+    "cross_boundary": {
+      "calibration_holdout": {
+        "all_blocks": 575061,
+        "boundary_block_id": "blk_-3515519184889895265",
+        "boundary_first_seen_line": 9035140,
+        "crossing_blocks": 67161,
+        "fraction_of_all_blocks": 0.11678934930381299,
+        "fraction_of_pre_boundary_starts": 0.1454271045582793,
+        "starts_before_boundary": 461819
+      },
+      "train_calibration": {
+        "all_blocks": 575061,
+        "boundary_block_id": "blk_241395764015634711",
+        "boundary_first_seen_line": 6869873,
+        "crossing_blocks": 72239,
+        "fraction_of_all_blocks": 0.12561971686481957,
+        "fraction_of_pre_boundary_starts": 0.20871567585059173,
+        "starts_before_boundary": 346112
+      }
+    },
+    "cut1_block_id": "blk_241395764015634711",
+    "cut1_normal_index": 334933,
+    "cut1_total_order_position": 346112,
+    "cut2_block_id": "blk_-3515519184889895265",
+    "cut2_normal_index": 446578,
+    "cut2_total_order_position": 461819,
+    "method": "label-informed block-start-order split; sort by (first_seen_line, block_id)",
+    "normal_block_count": 558223,
+    "train_time_leakage": {
+      "fraction": 0.20871567585059173,
+      "train_blocks": 346112,
+      "train_blocks_last_line_after_cut1": 72239
+    },
+    "unassigned_blocks": 0,
+    "window_counts": {
+      "calibration": {
+        "anomalous": 4062,
+        "normal": 111645
+      },
+      "holdout": {
+        "anomalous": 1597,
+        "normal": 111645
+      },
+      "train": {
+        "anomalous": 11179,
+        "normal": 334933
+      }
+    }
+  },
+  "status": "PASS",
+  "zenodo_record": "8196385",
+  "zenodo_zip_md5": "76a24b4d9a6164d543fb275f89773260",
+  "zip_listing": [
+    {
+      "compressed_size_bytes": 148685414,
+      "name": "HDFS.log",
+      "uncompressed_size_bytes": 1577982906
+    },
+    {
+      "compressed_size_bytes": 0,
+      "name": "preprocessed/",
+      "uncompressed_size_bytes": 0
+    },
+    {
+      "compressed_size_bytes": 6180801,
+      "name": "preprocessed/anomaly_label.csv",
+      "uncompressed_size_bytes": 18637554
+    },
+    {
+      "compressed_size_bytes": 7077255,
+      "name": "preprocessed/Event_occurrence_matrix.csv",
+      "uncompressed_size_bytes": 53099247
+    },
+    {
+      "compressed_size_bytes": 17497382,
+      "name": "preprocessed/Event_traces.csv",
+      "uncompressed_size_bytes": 125412805
+    },
+    {
+      "compressed_size_bytes": 608,
+      "name": "preprocessed/HDFS.log_templates.csv",
+      "uncompressed_size_bytes": 1607
+    },
+    {
+      "compressed_size_bytes": 7201997,
+      "name": "preprocessed/HDFS.npz",
+      "uncompressed_size_bytes": 52907681
+    },
+    {
+      "compressed_size_bytes": 814,
+      "name": "README.md",
+      "uncompressed_size_bytes": 1347
+    }
+  ],
+  "zip_members": [
+    {
+      "compressed_size_bytes": 148685414,
+      "is_directory": false,
+      "name": "HDFS.log",
+      "sha256": "0783096174d7832c618337f9609e06e04abd86ddd7089b3c12b407e63bfebc52",
+      "uncompressed_size_bytes": 1577982906
+    },
+    {
+      "compressed_size_bytes": 0,
+      "is_directory": true,
+      "name": "preprocessed/",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "uncompressed_size_bytes": 0
+    },
+    {
+      "compressed_size_bytes": 6180801,
+      "is_directory": false,
+      "name": "preprocessed/anomaly_label.csv",
+      "sha256": "1c711ed6c8848fc3243fb4d092f172f31d128c8a6ec7f26ebba72ab931885ed8",
+      "uncompressed_size_bytes": 18637554
+    },
+    {
+      "compressed_size_bytes": 7077255,
+      "is_directory": false,
+      "name": "preprocessed/Event_occurrence_matrix.csv",
+      "sha256": "59ab8b8a6d12f18f41b35e9eb0113655825b9bf9d9787c1a6f72fface7cc01a7",
+      "uncompressed_size_bytes": 53099247
+    },
+    {
+      "compressed_size_bytes": 17497382,
+      "is_directory": false,
+      "name": "preprocessed/Event_traces.csv",
+      "sha256": "68cd80eac007b28f5ca10d8acceb104d61067e74e1c4eef2c6c6015b2d769d3c",
+      "uncompressed_size_bytes": 125412805
+    },
+    {
+      "compressed_size_bytes": 608,
+      "is_directory": false,
+      "name": "preprocessed/HDFS.log_templates.csv",
+      "sha256": "92e5200c9ddd9c38730d1a983c957e2a36b34cf8bd9434a6eba46932b1c3b1d4",
+      "uncompressed_size_bytes": 1607
+    },
+    {
+      "compressed_size_bytes": 7201997,
+      "is_directory": false,
+      "name": "preprocessed/HDFS.npz",
+      "sha256": "0ccfacd40ff339f7f1755906f8121c1589a20acb8a2a625839a5caa9f66d91a7",
+      "uncompressed_size_bytes": 52907681
+    },
+    {
+      "compressed_size_bytes": 814,
+      "is_directory": false,
+      "name": "README.md",
+      "sha256": "83bab2870f74cdb00c65e35227fe59344a0d3cd7dcd979fa00069ea4df230206",
+      "uncompressed_size_bytes": 1347
+    }
+  ]
+}
