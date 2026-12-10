@@ -1,0 +1,33 @@
+{
+ "I1_changed_non_BE": 0,
+ "I2_BE_to_non_reference": 0,
+ "I3_wrong_answers": 0,
+ "BE_transitions": {
+  "AMBIGUOUS=ref": 4023,
+  "ANSWER=ref": 431,
+  "BUDGET_EXHAUSTED": 554,
+  "BUDGET_EXHAUSTED=ref": 1
+ },
+ "P1_base": 16941.5,
+ "P1_cand": 17169.0,
+ "P1_ratio": 0.987,
+ "P1_queries": [
+  89728,
+  89728
+ ],
+ "P1_paired_non_BE_base": 17938.0,
+ "P1_paired_non_BE_cand": 17173.5,
+ "P1_paired_ratio": 1.045,
+ "cp_search_ops_cand": 173513318,
+ "P2_base": 5009,
+ "P2_cand": 555,
+ "P3_ops_base": 2810913946,
+ "P3_ops_cand": 2831330390,
+ "P3_ms_base": 2490299,
+ "P3_ms_cand": 2577880,
+ "ticks_base": 12622669,
+ "ticks_cand": 12636031,
+ "hash_base": "daced6b1650ab464a5bcffbdee4ebc025d79403f2c976150a07b5fbc4cdf28c9",
+ "hash_cand_on_base_non_BE": "daced6b1650ab464a5bcffbdee4ebc025d79403f2c976150a07b5fbc4cdf28c9",
+ "hash_equal": true
+}

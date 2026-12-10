@@ -1,12 +1,12 @@
 # An Evidence-Gated Cellular Rule Network: Calibrated Rule Checking on Small Finite Algebras (M0–M6)
 
-**Status:** internal research write-up, December 2026. Every number below is taken from a committed report or CSV on `main` at `ace824a`; the source file is named next to each result. No new experiments were run for this document.
+**Status:** internal research write-up, December 2026. Sections 1–6 and 8–11 take every number from a committed report or CSV on `main` at `ace824a`; the source file is named next to each result. Section 7 (post-M6 cost sprint, added after PR 2 merged) takes its numbers from `DISCOVERY_LOG.md` and `results/perf/`, including one confirmation run on fresh seeds made for this update.
 
 **Naming.** Earlier documents call the system the *Cellular Cognitive Network (CCN)*. That phrase overlaps with established telecom usage (cognitive radio / cognitive cellular networks), so this write-up uses **Evidence-Gated Cellular Rule Network (EGCRN)** for the system as a whole. Code, CSV columns and earlier reports keep the `ccn` / `CCN-µ` identifiers; they refer to the same implementation.
 
 ## Abstract
 
-We built a small typed message-passing system of 32 "cells" (eight primitive types) on a deterministic, budgeted, provenance-stamping engine, and tested it on 8-element binary-operation worlds (four groups, a semilattice, and a random non-associative table) from which a learner sees only a subset of the 64 input pairs. Without any law (M4), the network reproduces a frequency lookup table exactly, abstains on all unseen pairs, and costs roughly 50–100× more wall time than that lookup. With a single declared candidate law (associativity) accepted only from training evidence (M5), it produced **0 wrong law-backed answers** across six worlds and ten seeds, never accepted the law on the random world, kept a Monte Carlo random-table false-acceptance upper bound at or below **0.025%**, and matched a solver that is *given* associativity from 32 observed pairs onward. It also failed two preregistered criteria (one pending seed per world at 24 pairs; 2 wrong answers in one noisy, partly detectable mutation stratum) and exhausted its search budget on 13/32 held-out queries in the semilattice. Extending to a 21-law candidate grammar (M6), the preregistered per-law calibration **failed** its family-wise error gate against structured near-law nulls (19/704 conditions, maximum 2.15% vs a 1% limit). A disclosed post-hoc cross-law recalibration passed on held-out seeds, but raised thresholds so far that associativity is accepted in at most 82.5% of complete group tables and commutativity only with all 64 pairs observed. We therefore claim an **evidence-gated verifier with calibrated false acceptance on a declared grammar and declared null families**, and nothing more: no law discovery, no "zero-hallucination" guarantee, and no measured advantage from the cellular decomposition.
+We built a small typed message-passing system of 32 "cells" (eight primitive types) on a deterministic, budgeted, provenance-stamping engine, and tested it on 8-element binary-operation worlds (four groups, a semilattice, and a random non-associative table) from which a learner sees only a subset of the 64 input pairs. Without any law (M4), the network reproduces a frequency lookup table exactly, abstains on all unseen pairs, and costs roughly 50–100× more wall time than that lookup. With a single declared candidate law (associativity) accepted only from training evidence (M5), it produced **0 wrong law-backed answers** across six worlds and ten seeds, never accepted the law on the random world, kept a Monte Carlo random-table false-acceptance upper bound at or below **0.025%**, and matched a solver that is *given* associativity from 32 observed pairs onward. It also failed two preregistered criteria (one pending seed per world at 24 pairs; 2 wrong answers in one noisy, partly detectable mutation stratum) and exhausted its search budget on 13/32 held-out queries in the semilattice. Extending to a 21-law candidate grammar (M6), the preregistered per-law calibration **failed** its family-wise error gate against structured near-law nulls (19/704 conditions, maximum 2.15% vs a 1% limit). A disclosed post-hoc cross-law recalibration passed on held-out seeds, but raised thresholds so far that associativity is accepted in at most 82.5% of complete group tables and commutativity only with all 64 pairs observed. A bounded post-M6 cost sprint made the exact completion search cheaper, cutting budget exhaustion by 89% on 1.27 million queries from untouched seeds with every other prediction unchanged, but total cost fell only about 1.04× because evidence checking dominates, and splitting the search across cells tied a flat thread pool (1.00×). We therefore claim an **evidence-gated verifier with calibrated false acceptance on a declared grammar and declared null families**, and nothing more: no law discovery, no "zero-hallucination" guarantee, and no measured advantage from the cellular decomposition.
 
 ## 1. Question and design rules
 
@@ -85,7 +85,7 @@ A check for associativity is a triple `(a,b,c)` whose four facts `(a,b)`, `(b,c)
 
 The r24 shortfall is one PENDING seed per world (fewer than three independent checks), i.e. safe abstention where the prior-given solver answers. The noisy failure is a real weakness of the 5% allowance: in two seeds one mutated key produced one violation (allowed by `floor(0.05·N)=1`), the second mutated key was unobserved, and completion answered it wrongly. On untouched (undetectable) mutations, M5 makes the same inductive errors as Constraint-majority; acceptance is a bet about unseen entries, not a proof.
 
-**Cost.** On paired accepted cases at r24, M5 used 13,695.6 operations per query versus 3,805.1 for Constraint-majority (about 3.6×), and about 6.4 ms vs 1.7 ms. Pending cases are cheaper than Constraint-majority because they stop before search. On S at r32 (seed 0, clean), 13/32 held-out queries ended `BUDGET_EXHAUSTED`; propagation-first pruning was not implemented. "Operations" are engine-counted graph operations, not FLOPs.
+**Cost.** On paired accepted cases at r24, M5 used 13,695.6 operations per query versus 3,805.1 for Constraint-majority (about 3.6×), and about 6.4 ms vs 1.7 ms. Pending cases are cheaper than Constraint-majority because they stop before search. On S at r32 (seed 0, clean), 13/32 held-out queries ended `BUDGET_EXHAUSTED`; propagation-first pruning was not implemented at the time (see §7). "Operations" are engine-counted graph operations, not FLOPs.
 
 ## 6. M6: a 21-law grammar and calibration against structured near-laws
 
@@ -125,21 +125,57 @@ Associativity is not reliably accepted at any coverage: a complete 8×8 table yi
 
 The M6 cellular tissue and benchmark (plan Steps 3–5) were not built, because the calibrated thresholds leave almost nothing for the network to accept below full coverage. Benchmark seeds 0–9 remain unopened. The planned comparison of the cellular network against a flat (non-cellular) implementation of the same grammar was never run.
 
-## 7. What these results support
+## 7. Post-M6 cost sprint
+
+Sources: `DISCOVERY_LOG.md` (preregistration, every cycle, results), `results/perf/`, merged in PR 2.
+
+### 7.1 Rules
+
+A bounded sprint of at most 10 cycles, registered before any code change, with tests, harnesses, worlds and metrics read-only and no change to what any primitive accepts, emits or proves. The measured model is M5 CCN-µ at its 20,000-operation budget on the full M5 Step 4 case grid (198 cases and 12,672 queries per seed). Muni locked the invariant in advance:
+
+- **I1** every query that was not `BUDGET_EXHAUSTED` before keeps an identical prediction (checked as a SHA-256 over all such predictions and row by row);
+- **I2** a `BUDGET_EXHAUSTED` query may only stay so or become exactly the output of Constraint-majority run with an effectively unbounded budget (`cm_exact`) on the same evidence;
+- **I3** zero wrong answers.
+
+A cellular hypothesis was registered with a **2× kill rule**: splitting the candidate values of an exhausting search across child cells with budget slices must beat a flat thread pool running the identical split by at least 2× on resolved queries, total operations or critical-path operations, otherwise the cellular claim is dropped.
+
+### 7.2 What changed
+
+Six cycles were run on development seeds 0–9 (log in `DISCOVERY_LOG.md`). Two were kept and ship on `main`: Cp's associative completion re-checks only the triples affected by a changed key instead of sweeping all 512 (cycle 2), and stops its candidate loop once a second value is supported, because two supported values already mean `AMBIGUOUS` (cycle 3). Two cycles broke I1 on development seeds and were reverted (one-shot full propagation; one-sided generalized propagation). Cycle 6, a search-order tie-break, passed on development seeds but changed 15 correct answers into `BUDGET_EXHAUSTED` on the held-out seeds 100–119 and was reverted after the fact.
+
+### 7.3 Results
+
+| Seed set | Queries | `BUDGET_EXHAUSTED` before → after | I1 changed | I2 | I3 wrong |
+|---|---:|---:|---:|---:|---:|
+| Development 0–9 | 126,720 | 343 → 34 | 0 | 0 | 0 |
+| Held-out 100–119 (used to reject cycle 6) | 253,440 | 847 → 87 | 0 | 0 | 0 |
+| **Untouched 7,000,000–7,000,099** | **1,267,200** | **5,009 → 555** | **0** | **0** | **0** |
+
+**Contamination disclosure.** The held-out seeds 100–119 were used to choose between cycle 3 and cycle 6, so their result is not a clean confirmation. After PR 2 merged, a fresh range, 7,000,000–7,000,099, was checked against every seed range used anywhere in the repository and recorded in `DISCOVERY_LOG.md` (commit `73cf696`) before anything ran on it. Both the pre-sprint state (`ace824a`) and the merged state (`b81af86`) were run once with unchanged code, and the result was accepted as it came out. On that run, the non-exhausted predictions are hash-identical (`daced6b1…`), and all 4,454 resolved queries (4,023 `AMBIGUOUS`, 431 `ANSWER`) equal `cm_exact`. Every resolved answer on an uncontrolled case equals ground truth. One resolved answer on a k=4 mutation control differs from the mutated table but equals `cm_exact`, which is the same inductive error the associativity-given solver makes on an undetectable mutation (§6.4). Unlike the earlier seed sets, 239 of the baseline exhaustions here are in group worlds at r16 (106 remain); the rest are in S. Constraint-majority at its own 20,000-operation budget exhausts on 4,482 of the 5,009 queries. (This run used an import-only PyTorch stub because the container could not install PyTorch; a rerun of seed 100 with the stub matched the archived records field for field. The registration documents the check.)
+
+**Cost did not fall materially.** On accepted held-out queries that are not exhausted in either state, mean operations drop only from 17,938 to 17,174 per query (**1.045×**), and total grid operations rise 0.7% because resolved queries now count their full cost. Cp's search is about 6% of M5's operations. On an accepted query, about 90% of the cost is Ev and In accounting for evidence: they charge per byte of evidence record, and Gt relays each fact twice. That is the cost of the evidence-gated verification path itself, which the sprint's rules did not allow it to change.
+
+**Cell splitting: claim dropped under the 2× rule.** On held-out seeds 100–119, at equal total work, the cell version and the flat thread pool resolved the same 91 of 847 exhausted queries, with total operations within 9 and critical-path operations within 2 of each other (cell/flat ratio 1.00 on all three metrics). Both shorten the critical path about 3.6× against a single pooled search, but they resolve far fewer queries (91 vs 760), because fixed slices cannot reuse budget left over by easy candidates. That is ordinary parallelism, not a property of cells, so the cellular splitting claim is reported as **not supported**.
+
+### 7.4 Lessons
+
+Exact-search engineering inside one primitive removed most budget exhaustion without touching any other prediction. Search heuristics near a hard budget edge can pass on development seeds and fail on held-out seeds (cycle 6). Any cost reduction that matters has to come from the verification path, which is a design decision with its own preregistration.
+
+## 8. What these results support
 
 1. **An evidence-gated verifier with calibrated false acceptance.** For one declared law against random tables (M5), and for a 21-law grammar against the declared structured null families (M6 v2, post-hoc), false acceptance on *detectable* cases is bounded by preregistered or disclosed Monte Carlo procedures, with engine-verified proofs and terminal retraction.
 2. **Abstention is cheap to get and expensive to remove.** Every reliability gain came from refusing to answer; the price is coverage (M6) or compute (M4/M5).
 3. **Structured near-laws, not random tables, are the hard null.** The M5 three-check rule passed a random-table null with a ~40× margin, yet M6 v1 showed that per-law thresholds do not control cross-law acceptance on structured sources.
 
-## 8. What these results do not support
+## 9. What these results do not support
 
 - **Not discovery.** Candidate laws are supplied; M5 verifies one, M6 calibrates checks for 21. Nothing outside the grammar can be proposed.
 - **Not zero-hallucination.** Undetectable mutations are accepted at the rates in §6.4, and the noisy 5% allowance produced wrong answers in M5. A calibrated bound covers detectable cases under declared nulls only.
-- **No cellular advantage.** The same evidence rule could run as a single function. No experiment compared the network with a flat equivalent; the only measured costs are overheads (≈50–100× Frequency in M4, ≈3.6× Constraint-majority in M5).
-- **Untested hypotheses.** Robustness to individual cell failure, cheaper retraction when evidence changes, and lower parallel depth are plausible properties of a cellular decomposition. None has been measured.
+- **No cellular advantage.** The same evidence rule could run as a single function. The one direct comparison with a flat equivalent, splitting an exhausting search across child cells versus a thread pool with the same split (§7.3), tied at 1.00× and was dropped under the preregistered 2× rule. The other measured costs are overheads (≈50–100× Frequency in M4, ≈3.6× Constraint-majority in M5, essentially unchanged after the cost sprint).
+- **Untested hypotheses.** Robustness to individual cell failure and cheaper retraction when evidence changes are plausible properties of a cellular decomposition. Neither has been measured. Lower parallel depth was measured only for candidate splitting, where a flat thread pool matched it exactly.
 - **Small, synthetic scope.** 8-element tables, one operation, 10 benchmark seeds per condition.
 
-## 9. Related work and positioning
+## 10. Related work and positioning
 
 **Cellular automata and neural cellular automata.** Von Neumann's self-reproducing automata [1] and later neural CA that learn local update rules for growth and regeneration [2] use homogeneous cells on a grid with a shared rule. EGCRN cells are heterogeneous, typed, wired on a declared graph, and do not learn their update rule; the resemblance is only "many local processors".
 
@@ -151,10 +187,10 @@ The M6 cellular tissue and benchmark (plan Steps 3–5) were not built, because 
 
 **Statistics and selective prediction.** The thresholds use exact one-sided Clopper–Pearson bounds [15] with a Bonferroni-style family split. Answering only above a confidence threshold is the classical reject option [16]; EGCRN applies it at the level of law acceptance rather than individual predictions. The continual-learning comparison uses EWC [17] as a baseline.
 
-## 10. Next steps
+## 11. Next steps
 
-1. **Cost reduction** (proposed, pending go-ahead): propagation-first pruning and fixing S budget exhaustion, with non-`BUDGET_EXHAUSTED` predictions required to stay hash-identical and every changed prediction required to equal the Constraint-majority answer.
-2. **Test the cellular hypotheses directly** against a flat baseline with the same evidence rule: parallel depth, cost of retraction, and robustness to cell failure, with a preregistered 2× kill criterion.
+1. **Evidence-checking cost** (M7 candidate): about 90% of an accepted query's operations are Ev/In evidence accounting (§7.3). Measure that path against direct checkers, including a Z3 baseline, before changing it, with a preregistered invariant like the one in §7.1.
+2. **Test the remaining cellular hypotheses directly** against a flat baseline with the same evidence rule: cost of retraction and robustness to cell failure, with a preregistered 2× kill criterion. Candidate splitting already tied (§7.3); a new claim needs a mechanism a flat program cannot copy.
 3. **A real-data check**, e.g. invariant mining on a public log dataset against Daikon/Popper-style comparators, reusing the calibration method rather than the algebra worlds.
 
 ## References
