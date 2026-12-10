@@ -1,0 +1,108 @@
+# Perf sprint discovery log (`perf/ccn-cost-reduction`)
+
+Bounded cost-reduction sprint after the M6 merge. Base commit: `ace824a` (main, M6 merged).
+At most 10 cycles. Every cycle is logged below with hypothesis, change, measured delta and
+whether it was kept or reverted, including failures.
+
+## 0. Preregistration (written before cycle 1)
+
+Registered 2026-12-10, before any change to `ccn/` or `experiments/m5_network.py`.
+
+### Scope and read-only material
+
+- Existing tests (`tests/`), benchmark harnesses (`experiments/experiment_00*.py`,
+  `merge_m5_step4.py`), world generators and all evaluation metrics are read-only.
+  New tests may be added for new code; no existing test is edited, skipped or removed.
+- No semantic change to primitives: a primitive may compute the same outputs more cheaply,
+  but its accepted inputs, emitted kinds, proof format and Ev's verification rules stay as
+  they are. Operation charging rules (`charge()` per triple check / search node, engine
+  per-tick budget of 20,000) are not changed; ops fall only because less work is done.
+- Measured model: M5 CCN-µ, operation budget 20,000, on the full M5 Step 4 M1.2 case grid
+  (6 worlds x 8 regimes, noise 0.2 at r32/56/64, label-shuffled control, D4/C8 exact-k
+  mutation controls k=1,2,4): 198 cases and 12,672 queries per seed (seen suite then
+  held-out suite on the same model instance, as in `experiment_005_m5`).
+- Harness: `experiments/perf_sprint.py` (new, additive). It records every query's M5
+  prediction, operations, ticks, packets and wall time, the paired Constraint-majority
+  (20,000 ops) prediction, and for each M5 `BUDGET_EXHAUSTED` query an exact
+  Constraint-majority reference (`cm_exact`, same evidence, 50,000,000-op budget).
+
+### Seeds
+
+- Development seeds (used freely during cycles): **0–9** (the M5 Step 4 seeds, already opened).
+- Held-out seeds (never run during cycles; run once for final verification): **100–119**.
+  The post-M6 baseline on held-out seeds is computed at final verification from commit
+  `ace824a`, which is frozen, so this does not leak anything into the cycles.
+
+### Locked invariant (from Muni, 2026-12-10)
+
+- **I1** Every M5 query that is not `BUDGET_EXHAUSTED` at baseline keeps an identical
+  (status, value) prediction. Checked as a SHA-256 over sorted (query id, prediction)
+  pairs (`invariant_hash`) and row by row.
+- **I2** A baseline `BUDGET_EXHAUSTED` query may only stay `BUDGET_EXHAUSTED` or become
+  exactly the Constraint-majority output on the same evidence. Interpretation registered
+  here: "Constraint-majority output" is `cm_exact` (Constraint-majority with an
+  effectively unbounded budget), because at 20,000 ops Constraint-majority itself is
+  `BUDGET_EXHAUSTED` on most of these queries. `AMBIGUOUS` counts as a valid target when
+  `cm_exact` is `AMBIGUOUS`.
+- **I3** Zero wrong answers: no new `ANSWER` may differ from `cm_exact` or, on
+  uncontrolled (`control=none`) cases, from the ground-truth table.
+
+Any I1–I3 violation on dev seeds reverts the cycle. Any violation on held-out seeds is
+reported as a failure of the sprint.
+
+### Baseline on development seeds (commit `ace824a`)
+
+| Metric | Value |
+| --- | --- |
+| Queries | 126,720 (1,980 cases) |
+| `invariant_hash` (non-BE rows) | `fbd9696c06815b2eb3ff75f1ff1e7ac13538046acfb0175e9ef0b9678541c53f` |
+| M5 `BUDGET_EXHAUSTED` queries | 343 (all world S: r24 143, r32 176, r48 22, r56 2) |
+| `cm_exact` on those 343 | 321 `AMBIGUOUS`, 22 `ANSWER` |
+| Constraint-majority (20k) on those 343 | 295 `BUDGET_EXHAUSTED`, 43 `AMBIGUOUS`, 5 `ANSWER` |
+| S / r32 / seed 0 / clean held-out | 18 ANSWER, 13 BUDGET_EXHAUSTED, 1 AMBIGUOUS (matches M5 report) |
+| Mean M5 ops per held-out query, law ACCEPTED (8,672 queries) | 17,366.1 |
+| Mean Constraint-majority ops on the same queries | 2,710.8 |
+| Total M5 operations, whole grid | 279,798,830 |
+| Total M5 query wall time (4 workers, sum of per-query ms) | 294.6 s |
+
+Archived per-query records: `results/perf/dev_baseline_ace824a.jsonl.gz`.
+
+### Metrics
+
+- **P1** mean M5 operations per held-out query with law ACCEPTED (primary cost metric).
+- **P2** count of M5 `BUDGET_EXHAUSTED` queries.
+- **P3** total M5 operations and total M5 query wall time on the grid.
+- For the splitting hypothesis (H-split, below): resolved count, total ops and
+  critical-path ops per query.
+
+A cycle is **kept** only if I1–I3 hold on dev seeds, the full test suite passes, and P1 or
+P2 improves. Otherwise it is **reverted** and logged.
+
+### Hypotheses
+
+- **H-prune (propagation-first pruning).** Cp's associative completion currently runs a
+  full witness search from scratch for each of the 8 candidate values. Propagating the
+  observed facts once first, discarding candidates outside the propagated domain, and
+  making the propagation incremental should cut Cp search operations substantially and
+  resolve S `BUDGET_EXHAUSTED` queries without changing any other prediction.
+- **H-split (resource-gated Cp splitting, Muni's hypothesis).** When a Cp search would
+  exhaust its budget, splitting the candidate values across child cells with budget
+  slices resolves more S `BUDGET_EXHAUSTED` queries and lowers critical-path depth at
+  equal total work, compared with a flat thread-pool baseline that uses the identical
+  splitting policy and slices.
+  - Equal total work: both versions receive the same total operation budget per query
+    and the same per-slice budgets.
+  - Critical-path ops: for the cell version, the largest single child step plus the
+    parent's split/merge steps; for the flat version with one worker per slice, the
+    largest slice plus the same split/merge work.
+  - **2x kill rule:** the cellular version must beat the flat baseline by at least 2x on
+    a cell-specific metric (resolved count, total ops, or critical-path ops) on held-out
+    seeds. Otherwise the cellular claim is dropped and reported as not supported.
+  - Expectation stated in advance: with identical slices, the two versions do the same
+    search, so they are expected to tie on all three metrics; a tie means the claim is
+    dropped. Splitting across ticks (each child getting a fresh per-tick budget) is more
+    total budget, not equal work, and would be reported separately as such.
+
+## Cycles
+
+(Appended below, one entry per cycle.)
