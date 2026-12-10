@@ -8,5 +8,6 @@ from .cp import Cp
 from .ev import Ev
 from .gt import Gt
 from .rg import Rg
+from .hypothesis import Hp
 
-__all__ = ["En", "Mx", "St", "In", "Cp", "Ev", "Gt", "Rg"]
+__all__ = ["En", "Mx", "St", "In", "Cp", "Ev", "Gt", "Rg", "Hp"]
