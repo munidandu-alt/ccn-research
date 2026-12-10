@@ -229,3 +229,71 @@ Cycles 7–10 were not used. The remaining 27 dev exhaustions are S queries whos
 refutation or witness search needs more than ~20,000 checks even with incremental
 propagation, and the rest of M5's cost is Ev/In evidence accounting that this sprint may
 not change. Further heuristic tuning on dev seeds would mostly be overfitting.
+
+## Final verification on held-out seeds 100–119
+
+Run once after the cycles, 3,960 cases and 253,440 queries per state. Baseline from a
+worktree at `ace824a` with the same harness file. Archived:
+`results/perf/heldout_*.jsonl.gz`, `heldout_compare_*.json`, `results/perf/split/heldout_*.csv`.
+
+### Invariant: cycle 6 fails it, cycle 3 state passes
+
+| State | I1 changed non-BE | I2 | I3 wrong | BE (baseline 847) | non-BE hash equal |
+| --- | --- | --- | --- | --- | --- |
+| Cycle 6 (as kept on dev) | **15** | 0 | 0 | 129 (114 old + 15 new) | no |
+| Cycle 3 | 0 | 0 | 0 | **87** | **yes** |
+
+The 15 cycle-6 violations are correct `ANSWER`s on S (seed 101 r32: 11, seed 104 r24: 4)
+that became `BUDGET_EXHAUSTED`: the degree tie-break makes those witness searches exceed
+the Cp step budget. The churn seen on dev in cycle 6 was the warning sign.
+
+**Post-hoc decision, disclosed:** cycle 6 is reverted, so the branch ships the cycle-3
+search (incremental propagation + stop at second supported value). The held-out seeds
+were used to choose between two states (cycle 3 and cycle 6, both preregistered to be
+reported side by side), so the cycle-3 held-out pass below is not a fully untouched
+confirmation. It is still the only shipped state that satisfies the locked invariant on
+every dev and held-out query.
+
+### Shipped state (cycle 3) on held-out seeds
+
+- I1: non-BE `invariant_hash` identical to baseline
+  (`be93cedd10cdeecc46add8bc86493e9155067f8878001b39835dfcc70cd47793`). I2: 0. I3: 0.
+- `BUDGET_EXHAUSTED` **847 → 87** (−90%). Of the 760 resolved: 704 `AMBIGUOUS` and 56
+  `ANSWER`, each equal to `cm_exact`, and every `ANSWER` equals ground truth. All 847
+  are world S (r16 48, r24 344, r32 392, r48 51, r56 12). Constraint-majority at its
+  own 20,000-op budget exhausts on 724 of those 847.
+- Cost: P1 (accepted held-out queries) 17,177.8 → 17,320.1 ops/query (0.99x; resolved
+  queries now count their full cost). On queries non-BE in both runs: 18,086.2 →
+  17,324.1 (**1.04x**). Total grid ops +0.4%; M5 query wall time +6% (worklist overhead
+  in Python). **M5 is not materially cheaper.** Cp search is ~5.5% of M5 operations;
+  ~90% of an accepted query's cost is Ev/In evidence accounting, out of scope here.
+
+### H-split on held-out seeds: claim dropped (2x kill rule)
+
+| Query set | Total budget | Resolved cell / flat / pooled | Mean total ops cell / flat / pooled | Mean critical-path ops cell / flat / pooled |
+| --- | --- | --- | --- | --- |
+| 847 baseline-exhausted | 20,000 (equal work) | 91 / 91 / 760 | 10,511 / 10,502 / 8,966 | 2,495 / 2,493 / 8,966 |
+| 87 still-exhausted (cycle 3) | 20,000 (equal work) | 0 / 0 / 0 | 14,362 / 14,353 / 20,000 | 2,518 / 2,516 / 20,000 |
+| 847 baseline-exhausted | 160,000 (8x, not equal) | 770 / 770 / 821 | 21,367 / 21,358 / 16,104 | 6,478 / 6,476 / 16,104 |
+| 87 still-exhausted (cycle 3) | 160,000 (8x, not equal) | 66 / 66 / 61 | 67,984 / 67,975 / 89,491 | 19,739 / 19,737 / 89,491 |
+
+0 outcomes differ from `cm_exact`. Cell/flat ratio is 1.00 on resolution, total ops and
+critical path in every row (the cell version is 9 ops and 2 critical-path ops worse from
+packet charges). The 2x threshold is not met, so **the cellular splitting claim is not
+supported**. What splitting does buy, in both versions equally, is a ~3.6x shorter
+critical path than the pooled search at equal work, at the price of resolving far fewer
+queries (91 vs 760 of 847), because fixed slices cannot reuse budget an easy candidate
+left unused. That is ordinary parallelism, not a property of cells.
+
+## Summary and input for M7
+
+1. Exact-search engineering inside Cp (incremental propagation, early ambiguity stop)
+   removes 90% of S budget exhaustion with the locked invariant intact on 380,160 queries.
+2. It does not make M5 cheap: the verification path (Ev/In charging per evidence byte,
+   Gt relaying each fact twice) dominates. If M7 needs lower cost, that path is where to
+   look, and changing it is a design decision, not a perf fix.
+3. Cellular candidate splitting gives no advantage over a flat thread pool with the same
+   policy (1.00x). M7 should not assume cell-level parallelism is a cell-specific win;
+   any such claim needs a mechanism a flat program cannot copy.
+4. Heuristic search-order tuning (cycle 6) passed on dev and failed on held-out. Search
+   heuristics near a hard budget edge need held-out checks before being kept.

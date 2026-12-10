@@ -77,13 +77,7 @@ def _associative_completions(facts, domain_size, target, budget, candidates=None
         choices = [key for key, values in domains.items() if len(values) > 1]
         if not choices:
             return True
-        # Most constrained first; ties go to the key with the most fixed
-        # entries in its row and column (search order only, not results).
-        def degree(item):
-            a, b = item
-            return sum(len(domains[a, k]) == 1 for k in span) + sum(
-                len(domains[k, b]) == 1 for k in span)
-        key = min(choices, key=lambda item: (len(domains[item]), -degree(item), item))
+        key = min(choices, key=lambda item: (len(domains[item]), item))
         for value in sorted(domains[key]):
             child = {item: set(values) for item, values in domains.items()}
             child[key] = {value}
