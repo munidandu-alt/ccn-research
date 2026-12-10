@@ -142,3 +142,13 @@ Each step is pushed to `feat/m6-rule-proposal` and then stops for independent re
 5. **Registered null and benchmark.** Run the two 2,000-table random null categories for descriptive table-clustered intervals and controls. Stop for review of calibration and frozen `k_L`. Run the full matrix only after that review; then publish CSVs and a report with every registered criterion marked pass/fail.
 
 No implementation, benchmark run, grammar expansion, or threshold adjustment is included in this planning step.
+
+## M6 v2 calibration amendment (post-hoc, after v1 failure)
+
+This amendment is proposed after the recorded M6 v1 calibration failed its family-wise 1% criterion. It preserves the v1 report and CSVs as an immutable failed result. It does not change v1 `k_L` values or authorize opening benchmark seeds 0–9. No v2 code or calibration run is included in this documentation step; independent review is required before implementation.
+
+1. **Cross-law calibration family.** For every law `L`, evaluate every one of the 64 structured-null source instances under every registered regime/noise condition. A source table is a calibration null for `L` whenever `L` is false on that generated table, regardless of which target law caused the source to be generated. Detectability for `L` is source-aware: if `L` holds on the source's unmutated parent table, use check-touch detectability on the changed keys as defined above; if `L` is already false on the parent table, count every run as detectable for `L`.
+2. **Threshold and estimands.** Keep the existing conditional estimand and the per-attempt-capped estimand when a condition reaches 400,000 attempts before 10,000 detectable runs. Keep the one-sided 95% per-law Clopper–Pearson bound at `0.01/21`. Select `k_L` as the smallest `k ≥ 4` that passes this bound for every source/condition where `L` is false. Remove the fixed `k_L=4` shortcut for identity, idempotence, projection, and constant candidates; select these thresholds empirically under the cross-law family as well.
+3. **Family-wise gate.** The family-wise pass uses the same per-law detectability rule. Its one-sided 95% Clopper–Pearson upper bound must be at most 1%. Failure means M6 fails; this v2 amendment permits no further amendments to thresholds, sources, estimands, or criteria after calibration begins.
+4. **Fresh calibration seeds.** Start v2 calibration seeds at **1,000,000**. The v1 calibration used seeds through **411,999**; v1 files remain archived and untouched.
+5. **Expected evidence cost.** Plan for associativity to require regimes around r48 or higher and identity candidates to require more than four independent checks. Report these costs and any capped conditions; do not interpret unavailable evidence as a rejected law.

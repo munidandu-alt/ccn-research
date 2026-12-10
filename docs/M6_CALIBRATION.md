@@ -90,3 +90,14 @@ These are observed acceptance counts divided by undetectable runs at each select
 In the family-wise CSV, untouched false acceptance was recorded in 6,961,800 of 20,775,596 total attempts (**33.5095%**). These descriptive inductive-risk rates are separate from the detectable FWER bound.
 
 **Decision:** the per-law thresholds, including all capped per-attempt conditions, met their registered bounds. The direct family-wise 1% criterion did not. This is a calibration failure to report for review; no thresholds were altered after the run, and no benchmark seed 0–9 was run.
+
+## Post-hoc explanation of the v1 failure
+
+The per-law `k_L` values were calibrated only against each law's own structured-null sources. The family-wise pass then applied every law to every source, so those source-specific per-law bounds did not cover the cross-law/source family and the union-bound argument did not apply.
+
+The reproduced false acceptances have concrete structural causes:
+
+- **Associativity (`k_L=9`)** was falsely accepted on near-projection and near-idempotent tables. Projections are associative, and changing only one to four entries can leave the touched associativity checks satisfied. The CSV records, for example, near-idempotent `m1` at r32 with **191/191** detectable family hits, and near-right-projection `m1` at r32 with **154/175**.
+- **Identity (`k_L=4`)** was falsely accepted on near-projection tables at r16–r32. A right projection satisfies `f(e,x)=x` for every `e`, so about four row-`e` facts can pass while the corresponding column facts remain unobserved. Mutations may also write values that satisfy the identity check; for example, at seed 12063, `f(2,4)=2`, matching identity element 4.
+
+Thus, the single-key argument that a touched changed value is necessarily a violation holds only when the candidate is the target law that the mutation falsifies. It does not guarantee rejection of a different law. These findings explain the already-recorded v1 failure; they do not alter its thresholds, CSVs, or decision.
