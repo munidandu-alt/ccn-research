@@ -106,3 +106,39 @@ P2 improves. Otherwise it is **reverted** and logged.
 ## Cycles
 
 (Appended below, one entry per cycle.)
+
+### Cycle 1: propagation-first pruning (full sweeps) — REVERTED
+
+- Hypothesis: propagating the observed facts once before the per-candidate searches,
+  and skipping candidates outside the propagated target domain, cuts Cp search work.
+- Change: in `_associative_completions`, one `propagate(base)` before the candidate loop;
+  pruned candidates recorded as `(candidate, 0, 0)` in the trace.
+- Delta (dev seeds 0–9): P2 343 → 337, but **I1 violated on 2 queries**
+  (seed 4 S r32 (1,6) and seed 7 S r48 (3,1): `AMBIGUOUS` → `BUDGET_EXHAUSTED`).
+  With full-sweep propagation, the up-front pass adds at least one 512-triple sweep and
+  each candidate's witness still starts with another full sweep, so some queries that
+  previously fit the 20,000-op step now overflow. P1 17,366.1 → 17,354.6 (1.001x).
+- Decision: reverted (invariant violation). Lesson: pruning only pays if propagation
+  itself is incremental.
+
+### Cycle 2: incremental (worklist) propagation — KEPT
+
+- Hypothesis: most Cp search operations are repeated full 512-triple sweeps inside each
+  witness node, although a child node differs from its (already propagated) parent in one
+  key. Re-checking only triples that read a changed domain reaches the same fixpoint (the
+  narrowing operator is monotone), so completions, the search tree and every prediction
+  stay identical while operations fall.
+- Change: `propagate(domains, dirty)` keeps a worklist of triples; a changed key
+  re-queues the triples that read it (as (a,b), as (b,c), or as the narrowed left/right
+  cell). Each examined triple is still charged one operation. Root calls queue all 512
+  triples; child witness nodes queue only the branched key's triples. New test
+  `tests/test_perf_cp_equivalence.py` checks completions against a verbatim copy of the
+  ace824a implementation on 96 world/regime/seed/query instances plus a contradiction case.
+- Delta (dev seeds 0–9): **I1/I2/I3 all hold** (non-BE hash identical to baseline,
+  0 BE→non-reference, 0 wrong). P2 **343 → 108** (218 became `AMBIGUOUS` = `cm_exact`,
+  17 became `ANSWER` = `cm_exact` = truth). P1 17,366.1 → 17,320.2 (1.003x): on accepted
+  queries the cost is dominated by Ev/In evidence accounting, not Cp search (see cycle 3).
+  P3 ops 279.80M → 279.40M; M5 query wall time 294.6 s → 345.4 s (+17%, Python set
+  overhead of the worklist). Tests: 1,326 + 98 new pass.
+- Example, S r32 seed 0 query 2: Cp search 13,766 → 3,420 ops.
+- Decision: kept (P2 improved, invariant holds).

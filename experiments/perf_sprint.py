@@ -81,7 +81,30 @@ def _pred(p):
     return [p.status.name, p.predicate]
 
 
+_SEARCH = {"ops": 0}
+
+
+def _instrument_cp():
+    """Diagnostic only: count Cp associative-search operations per query."""
+    import ccn.primitives.cp as cp
+    if getattr(cp._associative_completions, "_perf_wrapped", False):
+        return
+    original = cp._associative_completions
+
+    def wrapped(facts, domain_size, target, budget):
+        try:
+            result = original(facts, domain_size, target, budget)
+        except cp._SearchBudgetExceeded:
+            _SEARCH["ops"] += budget + 1
+            raise
+        _SEARCH["ops"] += result[2]
+        return result
+    wrapped._perf_wrapped = True
+    cp._associative_completions = wrapped
+
+
 def run_case(key):
+    _instrument_cp()
     seed, kind, regime, noise, control, mutation_count, source_world = key
     seen, held, train_rows = _case_rows(*key)
     model = M5CCNMicroBenchmark.new_case(
@@ -96,6 +119,7 @@ def run_case(key):
     for suite, rows in (("seen", seen), ("heldout", held)):
         for a, b, truth in rows:
             ticks0, msgs0 = model.ticks, model.messages
+            _SEARCH["ops"] = 0
             started = time.perf_counter()
             p = model.predict_pair(a, b)
             wall = (time.perf_counter() - started) * 1000
@@ -105,7 +129,7 @@ def run_case(key):
                 "control": control, "suite": suite, "a": a, "b": b, "truth": truth,
                 "m5": _pred(p), "m5_ops": model.operations,
                 "m5_ticks": model.ticks - ticks0, "m5_packets": model.messages - msgs0,
-                "m5_ms": round(wall, 3),
+                "m5_ms": round(wall, 3), "cp_search_ops": _SEARCH["ops"],
                 "law_status": getattr(model.law_record, "status", None),
                 "cm": _pred(q), "cm_ops": cm.operations,
             }

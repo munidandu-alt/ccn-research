@@ -25,31 +25,50 @@ def _associative_completions(facts, domain_size, target, budget):
         if operations > budget:
             raise _SearchBudgetExceeded
 
-    def propagate(domains):
-        changed = True
-        while changed:
-            changed = False
-            for a in range(domain_size):
-                for b in range(domain_size):
-                    for c in range(domain_size):
-                        charge()
-                        if len(domains[a, b]) != 1 or len(domains[b, c]) != 1:
-                            continue
-                        x = next(iter(domains[a, b]))
-                        y = next(iter(domains[b, c]))
-                        left, right = (x, c), (a, y)
-                        common = domains[left] & domains[right]
-                        if not common:
-                            return False
-                        if domains[left] != common or domains[right] != common:
-                            domains[left] = set(common)
-                            domains[right] = set(common)
-                            changed = True
+    span = range(domain_size)
+    all_triples = [(a, b, c) for a in span for b in span for c in span]
+
+    def affected(key):
+        # Every triple whose check reads ``key``: as (a, b), as (b, c), or as
+        # the left (x, c) / right (a, y) cell it narrows. The two last groups
+        # are enumerated in full; the check skips non-singleton premises.
+        u, v = key
+        found = {(u, v, c) for c in span}
+        found.update((a, u, v) for a in span)
+        found.update((a, b, v) for a in span for b in span)
+        found.update((u, b, c) for b in span for c in span)
+        return found
+
+    def propagate(domains, dirty=None):
+        """Incremental arc consistency to the same fixpoint as full sweeps.
+
+        The narrowing operator is monotone, so re-checking only triples that
+        read a changed domain reaches the same fixpoint (and the same
+        contradiction verdict) as repeated sweeps over all triples. Each triple
+        examined is charged one operation, as before.
+        """
+        pending = set(all_triples) if dirty is None else set().union(
+            *(affected(key) for key in dirty))
+        while pending:
+            a, b, c = pending.pop()
+            charge()
+            if len(domains[a, b]) != 1 or len(domains[b, c]) != 1:
+                continue
+            x = next(iter(domains[a, b]))
+            y = next(iter(domains[b, c]))
+            left, right = (x, c), (a, y)
+            common = domains[left] & domains[right]
+            if not common:
+                return False
+            for key in (left, right):
+                if domains[key] != common:
+                    domains[key] = set(common)
+                    pending |= affected(key)
         return True
 
-    def witness(domains):
+    def witness(domains, dirty=None):
         charge()
-        if not propagate(domains):
+        if not propagate(domains, dirty):
             return False
         choices = [key for key, values in domains.items() if len(values) > 1]
         if not choices:
@@ -58,7 +77,8 @@ def _associative_completions(facts, domain_size, target, budget):
         for value in sorted(domains[key]):
             child = {item: set(values) for item, values in domains.items()}
             child[key] = {value}
-            if witness(child):
+            # The parent is at a propagation fixpoint; only ``key`` changed.
+            if witness(child, (key,)):
                 return True
         return False
 
