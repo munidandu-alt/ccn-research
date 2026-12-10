@@ -5,8 +5,78 @@ from ccn.engine import CellResult, Packet
 from .signals import (
     ComposeRequest, SignalErrorCode, SignalKind, Variable,
     _EVIDENCE_KINDS, _EVIDENCE_KINDS_BY_ID, decode_compose_request,
-    encode_compose_request, encode_composition_proof,
+    decode_law_completion_request, encode_compose_request,
+    encode_composition_proof, encode_law_proof, fact_identifier, pair_key,
 )
+from .law import LAW_ID
+
+
+class _SearchBudgetExceeded(Exception):
+    pass
+
+
+def _associative_completions(facts, domain_size, target, budget):
+    """Return all target values compatible with an associative completion."""
+    operations = 0
+
+    def charge(amount=1):
+        nonlocal operations
+        operations += amount
+        if operations > budget:
+            raise _SearchBudgetExceeded
+
+    def propagate(domains):
+        changed = True
+        while changed:
+            changed = False
+            for a in range(domain_size):
+                for b in range(domain_size):
+                    for c in range(domain_size):
+                        charge()
+                        if len(domains[a, b]) != 1 or len(domains[b, c]) != 1:
+                            continue
+                        x = next(iter(domains[a, b]))
+                        y = next(iter(domains[b, c]))
+                        left, right = (x, c), (a, y)
+                        common = domains[left] & domains[right]
+                        if not common:
+                            return False
+                        if domains[left] != common or domains[right] != common:
+                            domains[left] = set(common)
+                            domains[right] = set(common)
+                            changed = True
+        return True
+
+    def witness(domains):
+        charge()
+        if not propagate(domains):
+            return False
+        choices = [key for key, values in domains.items() if len(values) > 1]
+        if not choices:
+            return True
+        key = min(choices, key=lambda item: (len(domains[item]), item))
+        for value in sorted(domains[key]):
+            child = {item: set(values) for item, values in domains.items()}
+            child[key] = {value}
+            if witness(child):
+                return True
+        return False
+
+    completions = []
+    trace = []
+    base = {(a, b): set(range(domain_size))
+            for a in range(domain_size) for b in range(domain_size)}
+    for key, value in facts.items():
+        base[key] = {value}
+    for candidate in range(domain_size):
+        before = operations
+        domains = {key: set(values) for key, values in base.items()}
+        domains[target] = {candidate}
+        result = witness(domains)
+        trace.append((candidate, operations - before, int(result)))
+        if result:
+            completions.append(candidate)
+    return tuple(completions), tuple(trace), operations
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +88,7 @@ class Cp:
         SignalKind.SYMBOL.value, SignalKind.MATCH.value, SignalKind.FACT.value,
         SignalKind.FACT_CONFLICT.value, SignalKind.NOT_FOUND.value,
         SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value,
+        SignalKind.LAW_PROOF.value, SignalKind.UNKNOWN.value,
     })
 
     cell_id: str
@@ -44,12 +115,20 @@ class Cp:
             )
         # Transient state retains premises and pending supplied or chain
         # requests for this episode only.
-        state = transient_state or ((), (), ())
+        state = transient_state or ((), (), (), ())
         if len(state) == 2:  # snapshots created by the original M3 contract
             cached_premises, pending_requests = state
             pending_chains = ()
-        else:
+            cached_fact_packets = ()
+        elif len(state) == 3:
             cached_premises, pending_requests, pending_chains = state
+            cached_fact_packets = ()
+        else:
+            cached_premises, pending_requests, pending_chains, cached_fact_packets = state
+        fact_packets = list(cached_fact_packets)
+        fact_packets.extend(packet for packet in packets
+                            if packet.kind == SignalKind.FACT.value
+                            and len(packet.payload) == 2)
         premise_packets = {
             (_EVIDENCE_KINDS[packet.kind], packet.payload): True
             for packet in packets if packet.kind in _EVIDENCE_KINDS
@@ -63,6 +142,8 @@ class Cp:
             premise_packets.setdefault((record[0], record[1]), True)
         requests = [decode_compose_request(payload) for payload in pending_requests]
         chain_requests = list(pending_chains)
+        law_requests = [packet for packet in packets
+                        if packet.kind == SignalKind.LAW_COMPLETE_REQUEST.value]
         invalid = 0
         for packet in packets:
             if packet.kind != SignalKind.COMPOSE_REQUEST.value:
@@ -94,6 +175,7 @@ class Cp:
         outputs = [Packet(self.cell_id, self.target, SignalKind.ERROR.value,
                           (SignalErrorCode.MALFORMED_COMPOSE_REQUEST.value,))
                    for _ in range(invalid)]
+        specific_causes = {}
         # Carry all observed evidence and upstream failures into In.
         forward_kinds = {
             SignalKind.SYMBOL.value, SignalKind.MATCH.value, SignalKind.FACT.value,
@@ -101,11 +183,112 @@ class Cp:
             SignalKind.ERROR.value, SignalKind.NOT_FOUND.value,
             SignalKind.AMBIGUOUS.value,
         }
-        outputs.extend(
-            Packet(self.cell_id, self.target, packet.kind, packet.payload)
-            for packet in packets
-            if packet.kind in forward_kinds
-        )
+        for packet in packets:
+            if packet.kind in forward_kinds:
+                forwarded = Packet(self.cell_id, self.target, packet.kind, packet.payload)
+                outputs.append(forwarded)
+                specific_causes[id(forwarded)] = (packet,)
+        search_operations_total = 0
+        if law_requests:
+            if any(packet.kind == SignalKind.AMBIGUOUS.value for packet in packets):
+                outcome = Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value)
+                outputs.append(outcome)
+                specific_causes[id(outcome)] = tuple((*fact_packets, *law_requests))
+            else:
+                for request_packet in law_requests:
+                    try:
+                        (version, law_id, policy_digest, excluded_keys,
+                         domain_size, query_a, query_b) = decode_law_completion_request(
+                             request_packet.payload,
+                         )
+                    except (TypeError, ValueError, IndexError):
+                        outcome = Packet(self.cell_id, self.target, SignalKind.ERROR.value,
+                                         (SignalErrorCode.MALFORMED_LAW_BACKED.value,))
+                        outputs.append(outcome)
+                        specific_causes[id(outcome)] = (request_packet,)
+                        continue
+                    if law_id != LAW_ID:
+                        outcome = Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value)
+                        outputs.append(outcome)
+                        specific_causes[id(outcome)] = (request_packet,)
+                        continue
+                    excluded = set(excluded_keys)
+                    table = {}
+                    table_identifiers = {}
+                    invalid_keys = set()
+                    excluded_encoded = {
+                        pair_key(a, b, domain_size) for a, b in excluded
+                    }
+                    for fact_packet in fact_packets:
+                        key, value = fact_packet.payload
+                        if key in excluded_encoded:
+                            continue
+                        if (fact_packet.source is None or fact_packet.source_type is None
+                                or fact_packet.source_tick is None
+                                or fact_packet.emission_index is None
+                                or not fact_packet.provenance
+                                or not fact_packet.provenance_types
+                                or fact_packet.provenance[-1] != fact_packet.source
+                                or fact_packet.provenance_types[-1] != fact_packet.source_type):
+                            continue
+                        pair = divmod(key, domain_size)
+                        if any(part >= domain_size for part in pair) or value >= domain_size:
+                            continue
+                        if pair in invalid_keys:
+                            continue
+                        if pair in table and table[pair] != value:
+                            table.pop(pair, None)
+                            table_identifiers.pop(pair, None)
+                            invalid_keys.add(pair)
+                            continue
+                        table[pair] = value
+                        root_id = fact_packet.provenance[0]
+                        root_type = fact_packet.provenance_types[0]
+                        table_identifiers.setdefault(pair, set()).add(
+                            fact_identifier(key, value, root_id, root_type)
+                        )
+                    identifiers = set().union(*table_identifiers.values()) if table_identifiers else set()
+                    if len(table) == 0:
+                        outcome = Packet(self.cell_id, self.target, SignalKind.UNKNOWN.value)
+                        outputs.append(outcome)
+                        specific_causes[id(outcome)] = tuple((*fact_packets, request_packet))
+                        continue
+                    base_operations = required + len(table)
+                    budget = max(
+                        0, operation_budget - base_operations - search_operations_total,
+                    )
+                    try:
+                        values, trace, search_operations = _associative_completions(
+                            table, domain_size, (query_a, query_b), budget,
+                        )
+                    except _SearchBudgetExceeded:
+                        return CellResult((), max(1, len(packets)), transient_state,
+                                          budget_exhausted=True,
+                                          required_operations=operation_budget + 1)
+                    if base_operations + search_operations > operation_budget:
+                        return CellResult((), max(1, len(packets)), transient_state,
+                                          budget_exhausted=True,
+                                          required_operations=base_operations + search_operations)
+                    search_operations_total += search_operations
+                    if len(values) == 0:
+                        outcome = Packet(self.cell_id, self.target,
+                                         SignalKind.INCONSISTENT.value)
+                        outputs.append(outcome)
+                        specific_causes[id(outcome)] = tuple((*fact_packets, request_packet))
+                    elif len(values) > 1:
+                        outcome = Packet(self.cell_id, self.target,
+                                         SignalKind.AMBIGUOUS.value)
+                        outputs.append(outcome)
+                        specific_causes[id(outcome)] = tuple((*fact_packets, request_packet))
+                    else:
+                        proof = encode_law_proof(
+                            law_id, version, policy_digest, values[0],
+                            tuple(sorted(identifiers)), trace,
+                        )
+                        outcome = Packet(self.cell_id, self.target,
+                                         SignalKind.LAW_PROOF.value, proof)
+                        outputs.append(outcome)
+                        specific_causes[id(outcome)] = tuple((*fact_packets, request_packet))
         cached_facts = {}
         for (kind_code, values), _ in premise_packets.items():
             if kind_code == _EVIDENCE_KINDS[SignalKind.FACT.value] and len(values) == 2:
@@ -179,13 +362,22 @@ class Cp:
             if key not in emitted_evidence:
                 outputs.append(Packet(self.cell_id, self.target, key[0], key[1]))
                 emitted_evidence.add(key)
-        operations = max(required, len(outputs))
+        operations = max(required + search_operations_total, len(outputs))
         if operations > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
                               budget_exhausted=True, required_operations=operations)
         new_premises = tuple(sorted(premise_packets))
+        new_fact_packets = tuple({
+            (packet.source, packet.source_type, packet.source_tick,
+             packet.emission_index, packet.payload): packet
+            for packet in fact_packets
+        }.values())
+        packet_causes = tuple(
+            specific_causes.get(id(packet), ()) for packet in outputs
+        )
         return CellResult(tuple(outputs), operations,
-                          (new_premises, tuple(deferred), tuple(unresolved_chains)))
+                          (new_premises, tuple(deferred), tuple(unresolved_chains),
+                          new_fact_packets), packet_causes=packet_causes)
 
     def learn(self, feedback, persistent_state, operation_budget):
         return CellResult((), max(1, len(feedback)), persistent_state)

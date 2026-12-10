@@ -5,7 +5,7 @@ from ccn.engine import CellResult, Packet
 from .signals import (
     LawGateStatus, SignalErrorCode, SignalKind, _EVIDENCE_KINDS,
     decode_composition_proof, decode_evidence, decode_law_observation,
-    encode_law_status,
+    decode_law_proof, encode_law_status_context, fact_identifier,
 )
 from .law import (
     ASSOCIATIVITY_CANDIDATE, DEFAULT_EVIDENCE_POLICY, Candidate, EvidencePolicy,
@@ -180,7 +180,10 @@ class Ev:
             elif has_ambiguous:
                 outputs.append(Packet(self.cell_id, self.target, SignalKind.AMBIGUOUS.value))
             else:
-                candidates, untrusted = self._candidates(ordered_records)
+                law_record = LawRecord.from_state(persistent_state)
+                candidates, untrusted = self._candidates(
+                    ordered_records, law_record, operation_budget,
+                )
                 if (self.accept_direct_facts and query_mode == 0
                         and query_key is not None):
                     candidates.update(self._direct_fact_candidates(ordered_records, query_key))
@@ -210,7 +213,16 @@ class Ev:
                 }.get(law_record.status, LawGateStatus.UNAVAILABLE)
             if any(packet.episode_incomplete for packet in status_requests):
                 status = LawGateStatus.UNAVAILABLE
-            payload = encode_law_status(version, status)
+            law_id = "" if law_record is None else law_record.law_id
+            policy_digest = (self.policy.digest if law_record is None
+                             else law_record.policy_digest)
+            excluded = () if law_record is None else tuple(sorted({
+                key for check in law_record.checks if check.violates
+                for key in check.keys
+            }))
+            payload = encode_law_status_context(
+                version, status, law_id or "UNAVAILABLE", policy_digest, excluded,
+            )
             outputs.extend(
                 Packet(self.cell_id, target, SignalKind.LAW_STATUS.value, payload)
                 for target in self.law_status_targets
@@ -243,7 +255,7 @@ class Ev:
             return (), False, False
         return state
 
-    def _candidates(self, records):
+    def _candidates(self, records, law_record=None, operation_budget=0):
         evidence = {
             (kind_code, values)
             for kind_code, values, *_ in records
@@ -251,8 +263,73 @@ class Ev:
         }
         candidates = set()
         untrusted = False
+        fact_ids = set()
+        fact_keys = {}
+        fact_domain_size = (self.law_domain_size if law_record is None
+                            else law_record.domain_size)
+        for kind_code, values, source, source_type, source_tick, emission_index, lineage, lineage_types in records:
+            if (kind_code != _EVIDENCE_KINDS[SignalKind.FACT.value]
+                    or len(values) != 2):
+                continue
+            if (source is None or source_type is None or source_tick is None
+                    or emission_index is None or not lineage
+                    or len(lineage) != len(lineage_types)
+                    or lineage[-1] != source or lineage_types[-1] != source_type):
+                continue
+            try:
+                identifier = fact_identifier(values[0], values[1],
+                                             lineage[0], lineage_types[0])
+            except (TypeError, ValueError):
+                continue
+            fact_ids.add(identifier)
+            fact_keys[identifier] = (
+                values[0] // fact_domain_size, values[0] % fact_domain_size,
+            )
         for record in records:
             kind_code, payload, source, source_type, source_tick, emission_index, lineage, lineage_types = record
+            if kind_code == _EVIDENCE_KINDS[SignalKind.LAW_PROOF.value]:
+                try:
+                    law_id, version, policy_digest, value, premise_ids, trace = decode_law_proof(payload)
+                except (TypeError, ValueError, IndexError):
+                    untrusted = True
+                    continue
+                valid_proof_origin = self._is_trusted_cp_lineage(source_type, lineage_types) and (
+                    source is not None and source_tick is not None
+                    and emission_index is not None and bool(lineage)
+                    and lineage[-1] == source and lineage_types[-1] == source_type
+                )
+                excluded = set()
+                if law_record is not None:
+                    excluded = {
+                        key for check in law_record.checks if check.violates
+                        for key in check.keys
+                    }
+                expected_fact_ids = {
+                    identifier for identifier in fact_ids
+                    if fact_keys.get(identifier) not in excluded
+                }
+                trace_values = tuple(item[0] for item in trace)
+                supported = tuple(item[0] for item in trace if item[2] == 1)
+                valid_proof = (
+                    law_record is not None and law_record.status == "ACCEPTED"
+                    and law_id == law_record.law_id
+                    and version == law_record.version
+                    and policy_digest == law_record.policy_digest
+                    and valid_proof_origin
+                    and bool(premise_ids)
+                    and len(set(premise_ids)) == len(premise_ids)
+                    and set(premise_ids) == expected_fact_ids
+                    and all(fact_keys.get(identifier) not in excluded
+                            for identifier in premise_ids)
+                    and trace_values == tuple(range(law_record.domain_size))
+                    and supported == (value,)
+                    and sum(item[1] for item in trace) <= operation_budget
+                )
+                if valid_proof:
+                    candidates.add((value,))
+                else:
+                    untrusted = True
+                continue
             if kind_code != _EVIDENCE_KINDS[SignalKind.COMPOSITION.value]:
                 continue
             try:

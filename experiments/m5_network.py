@@ -1,18 +1,22 @@
 """M5 hypothesis-tissue wiring around the tested M4 CCN-µ network."""
 from __future__ import annotations
 
-from ccn.primitives.law import ACCEPTED, LawRecord
+from time import perf_counter
+
+from ccn.engine import RunStatus
+from ccn.primitives.law import LawRecord
+from ccn.primitives.signals import SignalKind, encode_law_backed, pair_key
+from ccn.types import PairPrediction, PredictionStatus as S
 from .m4_network import CCNMicroBenchmark
 
 
 class M5CCNMicroBenchmark(CCNMicroBenchmark):
-    """Fresh per-case network with an Ev-owned law record and versioned cache."""
+    """Fresh evidence network whose law-backed answers come through Cp/Gt/In/Ev."""
 
     def __init__(self, *, law_mode: str = "clean", **options):
         if law_mode not in ("clean", "noisy"):
             raise ValueError("law_mode must be 'clean' or 'noisy'")
         super().__init__(law_mode=law_mode, **options)
-        self._law_answer_cache: dict[int, tuple[int, int]] = {}
 
     @classmethod
     def new_case(cls, *, law_mode: str = "clean", **options) -> "M5CCNMicroBenchmark":
@@ -21,38 +25,71 @@ class M5CCNMicroBenchmark(CCNMicroBenchmark):
 
     @property
     def law_record(self) -> LawRecord | None:
+        """Expose Ev's immutable record for diagnostics and tests."""
         return LawRecord.from_state(self.engine.persistent_state("ev0"))
 
-    def fit(self, observations):
-        result = super().fit(observations)
-        self._refresh_law_answer_cache()
-        return result
+    def predict_pair(self, a, b):
+        """Use Store first, then request bounded associative completion in-network."""
+        observed = super().predict_pair(a, b)
+        if observed.status is not S.UNKNOWN:
+            return observed
 
-    def partial_fit(self, observations):
-        result = super().partial_fit(observations)
-        self._refresh_law_answer_cache()
-        return result
+        started = perf_counter()
+        engine = self.engine
+        if not engine.episode_active:
+            engine.begin_episode()
+        if not self.retain_causal_log:
+            engine.clear_causal_log()
+        self._query_log_start = len(engine.causal_log)
+        drops_before = engine.dropped_messages
 
-    def cache_law_answer(self, query_key: int, value: int) -> None:
-        record = self.law_record
-        if record is None or record.status != ACCEPTED:
-            raise ValueError("Law-backed cache entries require an accepted law")
-        if (not isinstance(query_key, int) or isinstance(query_key, bool) or query_key < 0
-                or not isinstance(value, int) or isinstance(value, bool) or value < 0):
-            raise ValueError("Cache query key and value must be non-negative integers")
-        self._law_answer_cache[query_key] = (record.version, value)
+        status_ops, status_packets, status_ticks = self._request_law_status()
+        for store_id in range(8):
+            engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value)
+        engine.inject(
+            "gt0", SignalKind.LAW_BACKED.value,
+            encode_law_backed(
+                0, SignalKind.LAW_COMPLETE_REQUEST.value,
+                (8, a, b),
+            ),
+        )
+        activity, activity_ops, activity_packets, activity_ticks = self._drive()
+        engine.inject("ev0", SignalKind.EVALUATE.value,
+                      (0, pair_key(a, b, 8)))
+        evaluation, eval_ops, eval_packets, eval_ticks = self._drive()
 
-    def cached_law_answer(self, query_key: int) -> int | None:
-        self._refresh_law_answer_cache()
-        entry = self._law_answer_cache.get(query_key)
-        return None if entry is None else entry[1]
+        sink = engine.transient_state("m4-result")
+        outcome = next((record for record in reversed(sink)
+                        if record[2] == "ev0"), None)
+        status, value = S.UNKNOWN, None
+        if outcome is not None:
+            kind, payload = outcome[0], outcome[1]
+            status = {
+                SignalKind.ANSWER.value: S.ANSWER,
+                SignalKind.UNKNOWN.value: S.UNKNOWN,
+                SignalKind.AMBIGUOUS.value: S.AMBIGUOUS,
+                SignalKind.INCONSISTENT.value: S.INCONSISTENT,
+                SignalKind.ERROR.value: S.ERROR,
+                SignalKind.INCOMPLETE.value: S.INCOMPLETE,
+            }.get(kind, S.UNKNOWN)
+            value = payload[1] if status is S.ANSWER and len(payload) == 2 else None
 
-    def _refresh_law_answer_cache(self) -> None:
-        record = self.law_record
-        if record is None or record.status != ACCEPTED:
-            self._law_answer_cache.clear()
-            return
-        self._law_answer_cache = {
-            key: entry for key, entry in self._law_answer_cache.items()
-            if entry[0] == record.version
-        }
+        self.operations = status_ops + activity_ops + eval_ops
+        self.total_operations += self.operations
+        self.ticks += status_ticks + activity_ticks + eval_ticks
+        self.messages += status_packets + activity_packets + eval_packets
+        self.drops += engine.dropped_messages - drops_before
+        self.evaluation_ms += (perf_counter() - started) * 1000
+        self._record_trace_digest()
+        incomplete = engine.episode_incomplete or activity.incomplete or evaluation.incomplete
+        engine.end_episode()
+        engine.run_until_quiescent()
+        engine.begin_episode()
+
+        if any(result.status is RunStatus.BUDGET_EXHAUSTED
+               for result in (activity, evaluation)):
+            return PairPrediction(None, 0.0, S.BUDGET_EXHAUSTED)
+        if incomplete or activity.status not in (RunStatus.QUIESCENT, RunStatus.INCOMPLETE) \
+                or evaluation.status not in (RunStatus.QUIESCENT, RunStatus.INCOMPLETE):
+            return PairPrediction(None, 0.0, S.INCOMPLETE)
+        return PairPrediction(value, 1.0 if value is not None else 0.0, status)

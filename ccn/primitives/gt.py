@@ -4,13 +4,15 @@ from dataclasses import dataclass, field
 from ccn.engine import CellResult, Packet
 from .signals import (
     LawGateStatus, SignalErrorCode, SignalKind, _SIGNAL_KIND_CODES,
-    decode_gate_request, decode_law_backed, decode_law_status,
+    decode_gate_request, decode_law_backed, decode_law_completion_request,
+    decode_law_proof, decode_law_status_context, encode_law_completion_request,
 )
 
 
 _UNCERTAINTY_KINDS = frozenset({
     SignalKind.ERROR.value, SignalKind.NOT_FOUND.value,
     SignalKind.INCONSISTENT.value, SignalKind.INCOMPLETE.value,
+    SignalKind.UNKNOWN.value, SignalKind.AMBIGUOUS.value,
 })
 _EV_CELL_TYPE = "ccn.primitives.ev.Ev"
 
@@ -31,6 +33,8 @@ class Gt:
     cell_id: str
     output_target: str | None = None
     require_law_version: bool = False
+    trusted_law_status_source_id: str | None = None
+    law_request_target: str | None = None
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -41,19 +45,31 @@ class Gt:
             raise ValueError("output_target must be a non-empty string or None")
         if not isinstance(self.require_law_version, bool):
             raise ValueError("require_law_version must be a bool")
+        if self.require_law_version and (
+                not isinstance(self.trusted_law_status_source_id, str)
+                or not self.trusted_law_status_source_id):
+            raise ValueError("Law-version gates require a trusted status source cell ID")
+        if self.law_request_target is not None and (
+                not isinstance(self.law_request_target, str) or not self.law_request_target):
+            raise ValueError("law_request_target must be a non-empty cell ID or None")
 
     @property
     def target(self) -> str:
         return self.output_target or self.cell_id
 
     def step(self, packets, transient_state, persistent_state, operation_budget):
-        state = transient_state or ((), (), -1, int(LawGateStatus.UNAVAILABLE))
+        state = transient_state or ((), (), -1, int(LawGateStatus.UNAVAILABLE), "", "", ())
         if len(state) == 2:
             rules_state, pending_state = state
             current_law_version = -1
             current_law_status = int(LawGateStatus.UNAVAILABLE)
-        else:
+            law_id, policy_digest, excluded_keys = "", "", ()
+        elif len(state) == 4:
             rules_state, pending_state, current_law_version, current_law_status = state
+            law_id, policy_digest, excluded_keys = "", "", ()
+        else:
+            (rules_state, pending_state, current_law_version, current_law_status,
+             law_id, policy_digest, excluded_keys) = state
         rules = dict(rules_state)
         requests = []
         malformed = []
@@ -72,12 +88,14 @@ class Gt:
         if self.require_law_version:
             for packet in status_packets:
                 try:
-                    update_version, update_status = decode_law_status(packet.payload)
+                    (update_version, update_status, update_law_id,
+                     update_digest, update_excluded) = decode_law_status_context(packet.payload)
                 except (TypeError, ValueError, IndexError):
                     invalid_statuses.append(packet)
                     continue
                 trusted = (
-                    packet.source_type == _EV_CELL_TYPE
+                    packet.source == self.trusted_law_status_source_id
+                    and packet.source_type == _EV_CELL_TYPE
                     and packet.source is not None
                     and packet.source_tick is not None
                     and packet.emission_index is not None
@@ -90,6 +108,9 @@ class Gt:
                 elif not packet.episode_incomplete and update_version > current_law_version:
                     current_law_version = update_version
                     current_law_status = int(update_status)
+                    law_id, policy_digest, excluded_keys = (
+                        update_law_id, update_digest, update_excluded,
+                    )
 
         data = tuple(packet for packet in packets if packet.kind not in (
             SignalKind.GATE_REQUEST.value, SignalKind.LAW_STATUS.value,
@@ -109,7 +130,8 @@ class Gt:
                                   budget_exhausted=True, required_operations=operations)
             return CellResult(tuple(outputs), max(operations, len(outputs)),
                               (tuple(sorted(rules.items())), tuple(pending_state),
-                               current_law_version, current_law_status),
+                               current_law_version, current_law_status, law_id,
+                               policy_digest, excluded_keys),
                               packet_causes=tuple(causes))
 
         pending = list(pending_state)
@@ -181,6 +203,35 @@ class Gt:
                     kind_code = _SIGNAL_KIND_CODES[inner_kind]
                     matches = [gate_id for gate_id, allowed in active_rules
                                if allowed == kind_code]
+                    if inner_kind == SignalKind.LAW_COMPLETE_REQUEST.value:
+                        valid_request = (
+                            current_law_status == int(LawGateStatus.ACCEPTED)
+                            and requested_version in (0, current_law_version)
+                            and self.law_request_target is not None
+                            and len(inner_payload) == 3
+                        )
+                        if valid_request:
+                            try:
+                                payload = encode_law_completion_request(
+                                    current_law_version, law_id, policy_digest,
+                                    excluded_keys, *inner_payload,
+                                )
+                            except (TypeError, ValueError, IndexError):
+                                valid_request = False
+                        if valid_request and matches:
+                            outputs.append(Packet(
+                                self.cell_id, self.law_request_target,
+                                SignalKind.LAW_COMPLETE_REQUEST.value, payload,
+                            ))
+                            causes.append((packet,))
+                        else:
+                            gate_id = matches[0] if matches else (active_rules[0][0] if active_rules else 0)
+                            outputs.append(Packet(
+                                self.cell_id, self.target, SignalKind.GATE_CLOSED.value,
+                                (gate_id, kind_code),
+                            ))
+                            causes.append((packet,))
+                        continue
                     if (current_law_status == int(LawGateStatus.ACCEPTED)
                             and requested_version == current_law_version and matches):
                         outputs.append(Packet(
@@ -198,6 +249,30 @@ class Gt:
                             (gate_id, kind_code),
                         ))
                     causes.append((packet,))
+                    continue
+                if self.require_law_version and packet.kind == SignalKind.LAW_PROOF.value:
+                    try:
+                        proof_law_id, proof_version, proof_digest, *_ = decode_law_proof(packet.payload)
+                    except (TypeError, ValueError, IndexError):
+                        proof_law_id, proof_version, proof_digest = "", -1, ""
+                    kind_code = _SIGNAL_KIND_CODES[SignalKind.LAW_PROOF.value]
+                    matches = [gate_id for gate_id, allowed in active_rules
+                               if allowed == kind_code]
+                    if (current_law_status == int(LawGateStatus.ACCEPTED)
+                            and proof_version == current_law_version
+                            and proof_law_id == law_id
+                            and proof_digest == policy_digest and matches):
+                        outputs.append(Packet(self.cell_id, self.target, packet.kind, packet.payload))
+                        causes.append((packet,))
+                        outputs.append(Packet(self.cell_id, self.target,
+                                              SignalKind.GATE_OPEN.value,
+                                              (matches[0], kind_code)))
+                        causes.append((packet,))
+                    else:
+                        outputs.append(Packet(self.cell_id, self.target,
+                                              SignalKind.GATE_CLOSED.value,
+                                              (matches[0] if matches else 0, kind_code)))
+                        causes.append((packet,))
                     continue
                 kind_code = _SIGNAL_KIND_CODES.get(packet.kind, 0)
                 matches = [gate_id for gate_id, allowed in active_rules if allowed == kind_code]
@@ -217,7 +292,8 @@ class Gt:
                               budget_exhausted=True, required_operations=len(outputs))
         return CellResult(tuple(outputs), max(required, len(outputs)),
                           (active_rules, new_pending, current_law_version,
-                           current_law_status), packet_causes=tuple(causes))
+                           current_law_status, law_id, policy_digest,
+                           excluded_keys), packet_causes=tuple(causes))
 
     def learn(self, feedback, persistent_state, operation_budget):
         return CellResult((), max(1, len(feedback)), persistent_state)

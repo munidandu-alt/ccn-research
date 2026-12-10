@@ -15,7 +15,7 @@ from ccn.primitives import Cp, En, Ev, Gt, In, Mx, Rg, St
 from ccn.primitives.signals import (
     Candidate, ComposeRequest, MatchRequest, Pattern, SignalErrorCode, SignalKind, Variable,
     decode_fact, encode_compose_request, encode_gate_request,
-    encode_law_observation, encode_match_request,
+    encode_law_backed, encode_law_observation, encode_match_request,
     pair_key,
 )
 from ccn.types import PairPrediction, PredictionStatus as S
@@ -342,12 +342,16 @@ class CCNMicroBenchmark:
                       SignalKind.COMPOSE_REQUEST.value,
                       SignalKind.COMPOSITION.value, SignalKind.ERROR.value,
                       SignalKind.NOT_FOUND.value, SignalKind.INCOMPLETE.value,
-                      SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value)
+                      SignalKind.INCONSISTENT.value, SignalKind.AMBIGUOUS.value,
+                      SignalKind.UNKNOWN.value, SignalKind.LAW_COMPLETE_REQUEST.value,
+                      SignalKind.LAW_PROOF.value)
         if self._use("Gt"):
             for lane in range(3):
                 gate = Gt(
                     f"gt{lane}", self._integrator_target(lane),
                     require_law_version=self.law_mode is not None,
+                    trusted_law_status_source_id="ev0" if self.law_mode is not None else None,
+                    law_request_target="cp0" if self.law_mode is not None and self._use("Cp") else None,
                 )
                 configured_rules = tuple(
                     (gate_id, encode_gate_request(gate_id, kind)[1])
@@ -374,6 +378,8 @@ class CCNMicroBenchmark:
             routes.add((None, "ev0", SignalKind.LAW_OBSERVATION.value))
             routes.add((None, "ev0", SignalKind.LAW_STATUS_REQUEST.value))
             if self._use("Gt"):
+                routes.add((None, "gt0", SignalKind.LAW_BACKED.value))
+                routes.add(("gt0", "cp0", SignalKind.LAW_COMPLETE_REQUEST.value))
                 for lane in range(3):
                     routes.add(("ev0", f"gt{lane}", SignalKind.LAW_STATUS.value))
         for i in range(2):
@@ -416,7 +422,8 @@ class CCNMicroBenchmark:
                     routes.add((f"mx{lane}", self._integrator_target(lane), kind))
         for i in range(2):
             for kind in (SignalKind.SYMBOL.value, SignalKind.ERROR.value,
-                         SignalKind.INCOMPLETE.value):
+                         SignalKind.INCOMPLETE.value, SignalKind.UNKNOWN.value,
+                         SignalKind.AMBIGUOUS.value):
                 routes.add((f"en{i}", self._integrator_target(i), kind))
         # The three gates explicitly allow evidence/uncertainty kinds; all
         # declared Gt outputs have their typed route to In.

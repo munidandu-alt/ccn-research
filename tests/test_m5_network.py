@@ -1,9 +1,15 @@
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
-from ccn.primitives.law import ACCEPTED, PENDING, REJECTED, RETRACTED
-from ccn.primitives.signals import LawGateStatus
+from ccn.primitives.law import (
+    ACCEPTED, PENDING, REJECTED, RETRACTED, AssociativityCheck,
+)
+from ccn.primitives.signals import (
+    LawGateStatus, SignalKind, decode_law_proof, encode_composition_proof,
+    encode_law_backed,
+)
 from ccn.types import PredictionStatus as S
 from experiments.m5_network import M5CCNMicroBenchmark
 from experiments.worlds_m12 import split, world
@@ -27,7 +33,7 @@ def test_m5_cells_receive_only_presented_training_facts_and_sync_accepted_law():
     assert model.law_record.fact_supports == expected_supports
     version = model.law_record.version
     for lane in range(3):
-        assert model.engine.transient_state(f"gt{lane}")[2:] == (
+        assert model.engine.transient_state(f"gt{lane}")[2:4] == (
             version, int(LawGateStatus.ACCEPTED),
         )
 
@@ -45,22 +51,130 @@ def test_heldout_pair_before_law_threshold_is_unknown():
     assert prediction.predicate is None
 
 
-def test_retraction_invalidates_versioned_law_answer_cache():
+def test_law_completion_ambiguous_abstains():
+    model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    model.fit(tuple((a, b, a) for a, b in LEFT_PROJECTION_KEYS))
+
+    prediction = model.predict_pair(0, 4)
+
+    assert prediction.status is S.AMBIGUOUS
+    assert prediction.predicate is None
+
+
+def test_accepted_candidate_with_no_associative_completion_is_inconsistent():
+    model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    model.fit(tuple((a, b, a) for a, b in LEFT_PROJECTION_KEYS) + ((0, 4, 1),))
+    assert model.law_record.status == ACCEPTED
+    assert model.law_record.violations == 0
+
+    prediction = model.predict_pair(0, 0)
+
+    assert prediction.status is S.INCONSISTENT
+    assert prediction.predicate is None
+
+
+def test_forged_law_backed_composition_from_gt_cannot_answer():
+    model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    model.fit(tuple((a, b, a) for a, b in LEFT_PROJECTION_KEYS))
+    version = model.law_record.version
+
+    model.engine.inject(
+        "gt0", SignalKind.LAW_BACKED.value,
+        encode_law_backed(
+            version, SignalKind.COMPOSITION.value,
+            encode_composition_proof((99,), ()),
+        ),
+    )
+    assert model.engine.run_until_quiescent().status.name == "QUIESCENT"
+    model.engine.inject("ev0", SignalKind.EVALUATE.value, (0, 63))
+    assert model.engine.run_until_quiescent().status.name == "QUIESCENT"
+    outcome = next(record for record in reversed(model.engine.transient_state("m4-result"))
+                   if record[2] == "ev0")
+
+    assert outcome[0] != SignalKind.ANSWER.value
+    assert outcome[1] != (1, 99)
+
+
+def test_noisy_law_proof_citing_excluded_fact_is_rejected_by_ev():
+    model = M5CCNMicroBenchmark.new_case(law_mode="noisy")
+    model.fit(tuple((a, b, a) for a in range(8) for b in range(8)
+                    for _ in range(16)))
+    assert model.law_record.status == ACCEPTED
+
+    # Capture a genuine, current Ev status in Gt, then introduce a later law
+    # record revision that excludes a premise. The subsequent proof is
+    # checked against Ev's live record even though the stale gate context
+    # still permits the work item.
+    engine = model.engine
+    engine.inject("ev0", SignalKind.LAW_STATUS_REQUEST.value)
+    assert model._drive()[0].status.name == "QUIESCENT"
+    record = model.law_record
+    violating = AssociativityCheck(
+        (0, 1, 2), ((0, 2), (1, 0), (1, 2), (0, 1)), 0, 1,
+    )
+    revised = replace(record, mode="noisy", checks=record.checks + (violating,))
+    engine._persistent_states["ev0"] = revised.to_state()
+
+    for store_id in range(8):
+        engine.inject(f"st{store_id}", SignalKind.FACT_QUERY.value)
+    engine.inject("gt0", SignalKind.LAW_BACKED.value,
+                  encode_law_backed(0, SignalKind.LAW_COMPLETE_REQUEST.value,
+                                    (8, 7, 7)))
+    assert model._drive()[0].status.name == "QUIESCENT"
+    engine.inject("ev0", SignalKind.EVALUATE.value, (0, 63))
+    assert model._drive()[0].status.name == "QUIESCENT"
+    outcome = next(record for record in reversed(engine.transient_state("m4-result"))
+                   if record[2] == "ev0")
+
+    assert outcome[0] == SignalKind.UNKNOWN.value
+    assert any(packet.kind == SignalKind.LAW_PROOF.value
+               for record in engine.causal_log for packet in record.emitted)
+
+
+def test_retraction_invalidates_real_law_backed_network_prediction():
     model = M5CCNMicroBenchmark.new_case(law_mode="clean")
     model.fit(tuple((a, b, a) for a, b in LEFT_PROJECTION_KEYS))
     assert model.law_record.status == ACCEPTED
-    model.cache_law_answer(63, 5)
-    assert model.cached_law_answer(63) == 5
+
+    before = model.predict_pair(7, 7)
+    assert before.status is S.ANSWER
+    assert before.predicate == 7
+    proof_packet = next(packet for record in model.engine.causal_log
+                        for packet in record.emitted
+                        if packet.kind == SignalKind.LAW_PROOF.value)
+    law_id, version, digest, value, premise_ids, trace = decode_law_proof(
+        proof_packet.payload,
+    )
+    assert (law_id, version, digest, value) == (
+        model.law_record.law_id, model.law_record.version,
+        model.law_record.policy_digest, 7,
+    )
+    assert premise_ids
+    assert tuple(candidate for candidate, _, _ in trace) == tuple(range(8))
 
     model.partial_fit(((0, 0, 1),))
 
     assert model.law_record.status == RETRACTED
-    assert model.cached_law_answer(63) is None
     assert all(
         status != int(LawGateStatus.ACCEPTED)
-        for _, status in (model.engine.transient_state(f"gt{lane}")[2:]
+        for _, status in (model.engine.transient_state(f"gt{lane}")[2:4]
                           for lane in range(3))
     )
+    after = model.predict_pair(7, 7)
+    assert after.status in (S.INCONSISTENT, S.UNKNOWN)
+    assert after.predicate is None
+
+
+def test_law_completion_budget_exhaustion_does_not_return_partial_answer():
+    model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    model.fit(tuple((a, b, a) for a, b in LEFT_PROJECTION_KEYS))
+    model.operation_budget = 100
+    model.engine.operation_budget = 100
+
+    prediction = model.predict_pair(7, 7)
+
+    assert prediction.status is S.BUDGET_EXHAUSTED
+    assert prediction.predicate is None
 
 
 def test_rejected_case_record_cannot_reach_next_fresh_case():
@@ -74,7 +188,7 @@ def test_rejected_case_record_cannot_reach_next_fresh_case():
     assert second is not first
     assert second.engine is not first.engine
     assert second.law_record.status == PENDING
-    assert second.engine.transient_state("gt0")[2:] == (
+    assert second.engine.transient_state("gt0")[2:4] == (
         second.law_record.version, int(LawGateStatus.UNAVAILABLE),
     )
 

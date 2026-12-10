@@ -133,7 +133,8 @@ def test_gt_opens_only_current_accepted_law_version_and_blocks_retraction(probe)
     evaluator = Ev(
         "ev", "probe", law_mode="clean", law_status_targets=("gt",),
     )
-    gate = Gt("gt", "probe", require_law_version=True)
+    gate = Gt("gt", "probe", require_law_version=True,
+              trusted_law_status_source_id="ev")
     engine = primitive_engine(
         [evaluator, gate, probe],
         [(None, "ev", SignalKind.LAW_OBSERVATION.value),
@@ -163,7 +164,7 @@ def test_gt_opens_only_current_accepted_law_version_and_blocks_retraction(probe)
     engine.begin_episode()
     engine.inject("ev", SignalKind.LAW_STATUS_REQUEST.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("gt")[2:] == (
+    assert engine.transient_state("gt")[2:4] == (
         record.version, int(LawGateStatus.ACCEPTED),
     )
 
@@ -171,7 +172,7 @@ def test_gt_opens_only_current_accepted_law_version_and_blocks_retraction(probe)
     engine.inject("gt", SignalKind.LAW_STATUS.value,
                   encode_law_status(record.version + 20, LawGateStatus.ACCEPTED))
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("gt")[2:] == (
+    assert engine.transient_state("gt")[2:4] == (
         record.version, int(LawGateStatus.ACCEPTED),
     )
 
@@ -197,7 +198,7 @@ def test_gt_opens_only_current_accepted_law_version_and_blocks_retraction(probe)
     engine.begin_episode()
     engine.inject("ev", SignalKind.LAW_STATUS_REQUEST.value)
     assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
-    assert engine.transient_state("gt")[2:] == (
+    assert engine.transient_state("gt")[2:4] == (
         retracted.version, int(LawGateStatus.RETRACTED),
     )
     engine.inject("gt", SignalKind.GATE_REQUEST.value,
@@ -210,6 +211,24 @@ def test_gt_opens_only_current_accepted_law_version_and_blocks_retraction(probe)
                    for row in observed)
     assert any(row[2] == SignalKind.GATE_CLOSED.value and row[3] == (4, 15)
                for row in observed)
+
+
+def test_second_evaluator_cannot_update_pinned_law_gate(probe):
+    primary = Ev("ev0", "probe", law_mode="clean")
+    impostor = Ev("ev1", "probe", law_mode="clean",
+                  law_status_targets=("gt",))
+    gate = Gt("gt", "probe", require_law_version=True,
+              trusted_law_status_source_id="ev0")
+    engine = primitive_engine(
+        [primary, impostor, gate, probe],
+        [(None, "ev1", SignalKind.LAW_STATUS_REQUEST.value),
+         ("ev1", "gt", SignalKind.LAW_STATUS.value)],
+    )
+    engine.inject("ev1", SignalKind.LAW_STATUS_REQUEST.value)
+
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    assert engine.transient_state("gt")[2] == -1
+    assert engine.transient_state("gt")[3] == int(LawGateStatus.UNAVAILABLE)
 
 
 def test_gt_budget_exhaustion_emits_no_partial_gate_results(probe):
