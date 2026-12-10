@@ -1,17 +1,18 @@
 import pytest
+import csv
 
 from ccn.primitives.hypothesis import M6_CANDIDATES, CommutativityLaw
+from ccn.primitives.hypothesis import AssociativityLaw, independent_checks
 from experiments.experiment_006_m6_calibration import (
     CALIBRATION_ATTEMPT_CAP, CALIBRATION_INITIAL_RANGE_STOP,
     CALIBRATION_RUNS, CALIBRATION_SEED_START,
     _candidate_is_detectable, _family_false_acceptance_strata,
-    merge_source_results,
+    _run_source_main, _write_csv, merge_source_results,
 )
 from experiments.m6_structured_nulls import (
     law_holds, structured_null_sources,
 )
 from experiments.worlds_m12 import split
-from ccn.primitives.hypothesis import AssociativityLaw, independent_checks
 from ccn.primitives.m6_law import CalibrationCell, FrozenKTable
 
 
@@ -62,6 +63,28 @@ def test_registered_calibration_uses_disjoint_10000_seed_range():
     assert CALIBRATION_RUNS == 10_000
     assert (CALIBRATION_SEED_START, CALIBRATION_INITIAL_RANGE_STOP) == (12_000, 21_999)
     assert CALIBRATION_ATTEMPT_CAP == 400_000
+
+
+def test_source_csv_row_records_capped_estimand(monkeypatch, tmp_path):
+    import experiments.experiment_006_m6_calibration as calibration
+
+    monkeypatch.setattr(calibration, "CLEAN_REGIMES", (4,))
+    monkeypatch.setattr(calibration, "NOISY_REGIMES", ())
+    monkeypatch.setattr(calibration, "CALIBRATION_RUNS", 2)
+    monkeypatch.setattr(calibration, "CALIBRATION_ATTEMPT_CAP", 1)
+    candidate = AssociativityLaw()
+    source = next(
+        source for source in structured_null_sources(candidate)
+        if source.parameter == "C8"
+    )
+    _source_id, _cells, rows = _run_source_main((candidate, source))
+    assert rows[0]["estimand"] == "per-attempt-capped"
+    assert rows[0]["attempts"] == 1
+    path = tmp_path / "condition.csv"
+    _write_csv(path, list(rows))
+    with path.open(newline="", encoding="utf-8") as stream:
+        written = next(csv.DictReader(stream))
+    assert written["estimand"] == "per-attempt-capped"
 
 
 def test_commutativity_detectability_requires_both_sides_of_a_changed_key_check():

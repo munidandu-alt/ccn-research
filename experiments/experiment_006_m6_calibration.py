@@ -15,7 +15,7 @@ from ccn.primitives.hypothesis import M6_CANDIDATES, independent_checks
 from ccn.primitives.law import DEFAULT_EVIDENCE_POLICY, _resolved_facts
 from ccn.primitives.m6_law import (
     M6_FAMILY_ALPHA, M6_MIN_CHECKS, M6_PER_LAW_ALPHA,
-    CalibrationCell, FrozenKTable,
+    CalibrationCell, FrozenKTable, calibration_estimand,
     clopper_pearson_upper, select_k_l_table,
 )
 from experiments.m6_structured_nulls import law_holds, structured_null_sources
@@ -134,8 +134,16 @@ def _run_source_main(task):
             candidate.law_id, condition_id,
             tuple(bucket["independent"]), tuple(bucket["violations"]),
             tuple(bucket["detectable"]),
+            attempt_cap_reached=(
+                attempts[condition] >= CALIBRATION_ATTEMPT_CAP
+                and detected[condition] < CALIBRATION_RUNS
+            ),
         )
         cells.append(cell)
+        estimand = calibration_estimand(
+            sum(cell.detectable), attempts[condition], cell.attempt_cap_reached,
+            minimum_runs=CALIBRATION_RUNS,
+        )
         rows.append({
             "law_id": candidate.law_id,
             "source": source.source_id,
@@ -145,6 +153,8 @@ def _run_source_main(task):
             "mode": mode,
             "attempts": attempts[condition],
             "attempt_cap": CALIBRATION_ATTEMPT_CAP,
+            "estimand": estimand,
+            "attempt_cap_reached": cell.attempt_cap_reached,
             "detectable_runs": sum(cell.detectable),
             "undetectable_runs": len(cell.detectable) - sum(cell.detectable),
             "independent_min_detectable": min(
@@ -197,8 +207,14 @@ def _run_source_family(task):
                 undetectable_runs += 1
             undetectable_hits += int(untouched_false)
             seed += 1
-        upper = (clopper_pearson_upper(detectable_hits, detectable_runs)
-                 if detectable_runs else None)
+        capped = (attempts >= CALIBRATION_ATTEMPT_CAP
+                  and detectable_runs < CALIBRATION_RUNS)
+        estimand = calibration_estimand(
+            detectable_runs, attempts, capped, minimum_runs=CALIBRATION_RUNS,
+        )
+        cp_n = (detectable_runs if estimand == "conditional" else attempts)
+        upper = (clopper_pearson_upper(detectable_hits, cp_n)
+                 if cp_n else None)
         rows.append({
             "target_law_id": target_candidate.law_id,
             "source": source.source_id,
@@ -207,13 +223,15 @@ def _run_source_family(task):
             "mode": mode,
             "attempts": attempts,
             "attempt_cap": CALIBRATION_ATTEMPT_CAP,
+            "estimand": estimand,
+            "attempt_cap_reached": capped,
             "detectable_runs": detectable_runs,
             "undetectable_runs": undetectable_runs,
             "family_false_accepts_detectable": detectable_hits,
             "family_cp_upper_95_detectable": upper,
             "family_alpha": M6_FAMILY_ALPHA,
             "passes_detectable_fwer": (
-                detectable_runs >= CALIBRATION_RUNS
+                estimand is not None
                 and upper is not None and upper <= M6_FAMILY_ALPHA
             ),
             "family_false_accepts_undetectable": undetectable_hits,
@@ -302,16 +320,25 @@ def run_registered_calibration(
             if k_l is not None else None
         )
         outcome_digest = sha256(json.dumps(
-            (cell.independent_counts, cell.violations, cell.detectable),
+            (cell.independent_counts, cell.violations, cell.detectable,
+             cell.attempt_cap_reached),
             separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
+        estimand = calibration_estimand(
+            len(detectable), len(cell.independent_counts),
+            cell.attempt_cap_reached, minimum_runs=CALIBRATION_RUNS,
+        )
+        cp_n = (len(detectable) if estimand == "conditional"
+                else len(cell.independent_counts))
         metrics.append({
             **row,
             "k_l": k_l,
+            "estimand": estimand,
+            "attempt_cap_reached": cell.attempt_cap_reached,
             "detectable_false_accepts_at_k_l": detectable_hits,
             "detectable_cp_upper_95_at_k_l": (
-                clopper_pearson_upper(detectable_hits, len(detectable))
-                if detectable_hits is not None else None
+                clopper_pearson_upper(detectable_hits, cp_n)
+                if detectable_hits is not None and estimand is not None and cp_n else None
             ),
             "undetectable_acceptances_at_k_l": undetectable_hits,
             "undetectable_acceptance_rate_at_k_l": (
@@ -332,12 +359,15 @@ def run_registered_calibration(
                 count >= tested_k and violations == 0
                 for count, violations in detectable
             )
-            upper = (clopper_pearson_upper(false_accepts, len(detectable))
-                     if detectable else None)
+            upper = (clopper_pearson_upper(false_accepts, cp_n)
+                     if estimand is not None and cp_n else None)
             threshold_rows.append({
                 "law_id": cell.law_id,
                 "condition_id": cell.condition_id,
                 "k_tested": tested_k,
+                "estimand": estimand,
+                "attempt_cap_reached": cell.attempt_cap_reached,
+                "attempts": len(cell.independent_counts),
                 "detectable_runs": len(detectable),
                 "false_accepts": false_accepts,
                 "cp_upper_95": upper,

@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import math
-from bisect import bisect_left
 from typing import Iterable
 
 from .hypothesis import (
@@ -76,6 +75,7 @@ class CalibrationCell:
     independent_counts: tuple[int, ...]
     violations: tuple[int, ...]
     detectable: tuple[bool, ...] = ()
+    attempt_cap_reached: bool = False
 
     def __post_init__(self) -> None:
         if (not self.law_id or not self.condition_id
@@ -90,9 +90,23 @@ class CalibrationCell:
                 or len(self.detectable) != len(self.independent_counts)
                 or any(not isinstance(value, bool) for value in self.detectable)):
             raise ValueError("detectable flags must match calibration runs")
+        if not isinstance(self.attempt_cap_reached, bool):
+            raise ValueError("attempt_cap_reached must be a bool")
         if any(not isinstance(value, int) or isinstance(value, bool) or value < 0
                for value in (*self.independent_counts, *self.violations)):
             raise ValueError("calibration counts must be non-negative integers")
+
+
+def calibration_estimand(
+    detectable_runs: int, attempts: int, attempt_cap_reached: bool,
+    *, minimum_runs: int,
+) -> str | None:
+    """Choose the registered conditional or capped per-attempt estimand."""
+    if detectable_runs >= minimum_runs:
+        return "conditional"
+    if attempt_cap_reached:
+        return "per-attempt-capped"
+    return None
 
 
 def _binomial_cdf(k: int, n: int, p: float) -> float:
@@ -160,13 +174,21 @@ def select_k_l_table(
         conditions = sorted(grouped[law_id], key=lambda cell: cell.condition_id)
         if len({cell.condition_id for cell in conditions}) != len(conditions):
             raise ValueError(f"duplicate calibration condition for {law_id}")
-        insufficient = any(sum(cell.detectable) < minimum_runs for cell in conditions)
+        estimands = tuple(
+            (cell, calibration_estimand(
+                sum(cell.detectable), len(cell.independent_counts),
+                cell.attempt_cap_reached, minimum_runs=minimum_runs,
+            ))
+            for cell in conditions
+        )
+        insufficient = any(estimand is None for _cell, estimand in estimands)
         if insufficient:
             selected[law_id] = None
             digest_rows.extend(
                 (law_id, cell.condition_id, len(cell.independent_counts),
                  sha256(json.dumps(
-                     (cell.independent_counts, cell.violations, cell.detectable),
+                     (cell.independent_counts, cell.violations, cell.detectable,
+                      cell.attempt_cap_reached),
                      separators=(",", ":"),
                  ).encode("utf-8")).hexdigest())
                 for cell in conditions
@@ -174,20 +196,18 @@ def select_k_l_table(
             continue
         chosen = None
         detected_by_condition = tuple(
-            (cell, tuple(
-                (count, violation_count)
-                for count, violation_count, detectable in zip(
-                    cell.independent_counts, cell.violations, cell.detectable,
-                ) if detectable
-            ))
-            for cell in conditions
+            (cell, estimand, tuple(zip(
+                cell.independent_counts, cell.violations, cell.detectable,
+            )))
+            for cell, estimand in estimands
         )
         candidate = candidate_by_id[law_id]
         if isinstance(candidate, (IdentityLaw, IdempotenceLaw,
                                   ProjectionLaw, ConstantLaw)):
             if any(count >= M6_MIN_CHECKS and violations == 0
-                   for _cell, outcomes in detected_by_condition
-                   for count, violations in outcomes):
+                   for _cell, _estimand, outcomes in detected_by_condition
+                   for count, violations, detectable in outcomes
+                   if detectable):
                 raise ValueError(
                     f"single-key law {law_id} had a zero-violation detectable null run"
                 )
@@ -195,20 +215,25 @@ def select_k_l_table(
             digest_rows.extend(
                 (law_id, cell.condition_id, len(cell.independent_counts),
                  sha256(json.dumps(
-                     (cell.independent_counts, cell.violations, cell.detectable),
+                     (cell.independent_counts, cell.violations, cell.detectable,
+                      cell.attempt_cap_reached),
                      separators=(",", ":"),
                  ).encode("utf-8")).hexdigest())
                 for cell in conditions
             )
             continue
-        max_available = max(max(count for count, _ in outcomes)
-                            for _, outcomes in detected_by_condition)
+        max_available = max(
+            (count for _cell, _estimand, outcomes in detected_by_condition
+             for count, _violations, detectable in outcomes if detectable),
+            default=0,
+        )
         if max_available < M6_MIN_CHECKS:
             selected[law_id] = None
             digest_rows.extend(
                 (law_id, cell.condition_id, len(cell.independent_counts),
                  sha256(json.dumps(
-                     (cell.independent_counts, cell.violations, cell.detectable),
+                     (cell.independent_counts, cell.violations, cell.detectable,
+                      cell.attempt_cap_reached),
                      separators=(",", ":"),
                  ).encode("utf-8")).hexdigest())
                 for cell in conditions
@@ -216,22 +241,27 @@ def select_k_l_table(
             continue
         possible_ks = {M6_MIN_CHECKS}
         possible_ks.update(
-            count + 1 for _cell, outcomes in detected_by_condition
-            for count, _violations in outcomes
+            count + 1 for _cell, _estimand, outcomes in detected_by_condition
+            for count, _violations, detectable in outcomes if detectable
             if M6_MIN_CHECKS <= count < max_available
         )
         condition_zero_counts = tuple(
-            (cell, tuple(sorted(
-                count for count, violation_count in outcomes
-                if violation_count == 0
-            )))
-            for cell, outcomes in detected_by_condition
+            (cell, estimand, tuple(
+                (count, violation_count, detectable)
+                for count, violation_count, detectable in outcomes
+            ))
+            for cell, estimand, outcomes in detected_by_condition
         )
         for k_l in sorted(possible_ks):
             passes = True
-            for cell, accepted_counts in condition_zero_counts:
-                false_accepts = len(accepted_counts) - bisect_left(accepted_counts, k_l)
-                if clopper_pearson_upper(false_accepts, sum(cell.detectable)) > per_law_alpha:
+            for cell, estimand, outcomes in condition_zero_counts:
+                false_accepts = sum(
+                    detectable and count >= k_l and violation_count == 0
+                    for count, violation_count, detectable in outcomes
+                )
+                n = (sum(cell.detectable) if estimand == "conditional"
+                     else len(cell.independent_counts))
+                if clopper_pearson_upper(false_accepts, n) > per_law_alpha:
                     passes = False
                     break
             if passes:
@@ -241,7 +271,8 @@ def select_k_l_table(
         digest_rows.extend(
             (law_id, cell.condition_id, len(cell.independent_counts),
              sha256(json.dumps(
-                 (cell.independent_counts, cell.violations, cell.detectable),
+                 (cell.independent_counts, cell.violations, cell.detectable,
+                  cell.attempt_cap_reached),
                  separators=(",", ":"),
              ).encode("utf-8")).hexdigest())
             for cell in conditions

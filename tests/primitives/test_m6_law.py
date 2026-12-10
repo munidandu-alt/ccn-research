@@ -7,7 +7,7 @@ from ccn.primitives.hypothesis import (
 )
 from ccn.primitives.law import ACCEPTED, INCONSISTENT, PENDING, REJECTED, RETRACTED
 from ccn.primitives.m6_law import (
-    CalibrationCell, CandidateLawRecord, FrozenKTable,
+    M6_PER_LAW_ALPHA, CalibrationCell, CandidateLawRecord, FrozenKTable,
     clopper_pearson_upper, select_k_l_table, update_candidate_record,
 )
 
@@ -227,6 +227,34 @@ def test_k_l_selector_marks_insufficient_calibration_runs_nonaccepting():
     thresholds = select_k_l_table(cells, minimum_runs=10)
     assert all(thresholds.get(candidate.law_id) is None
                for candidate in M6_CANDIDATES)
+
+
+@pytest.mark.parametrize("detectable_hits,expected_k", [(0, 4), (200, None)])
+def test_capped_cell_uses_per_attempt_cp_fallback(detectable_hits, expected_k):
+    attempts = 400_000
+    detectable_runs = 500
+    cells = []
+    for candidate in M6_CANDIDATES:
+        if candidate.law_id == "ASSOCIATIVITY":
+            counts = (4,) * attempts
+            violations = (
+                (0,) * detectable_hits
+                + (1,) * (detectable_runs - detectable_hits)
+                + (0,) * (attempts - detectable_runs)
+            )
+            detectable = (True,) * detectable_runs + (False,) * (attempts - detectable_runs)
+            cells.append(CalibrationCell(
+                candidate.law_id, "capped", counts, violations, detectable,
+                attempt_cap_reached=True,
+            ))
+        else:
+            cells.append(CalibrationCell(
+                candidate.law_id, "capped", (4,) * 10_000, (1,) * 10_000,
+            ))
+    thresholds = select_k_l_table(cells, minimum_runs=10_000)
+    assert thresholds.get("ASSOCIATIVITY") == expected_k
+    if detectable_hits:
+        assert clopper_pearson_upper(detectable_hits, attempts) > M6_PER_LAW_ALPHA
 
 
 def test_k_l_selector_marks_candidate_nonaccepting_when_no_attainable_k_passes():
