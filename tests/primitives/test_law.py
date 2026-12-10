@@ -67,6 +67,17 @@ def test_noisy_floor_five_percent_boundary(violations, expected):
     assert acceptance_status("noisy", 20, 3, violations) == expected
 
 
+def test_noisy_resolution_threshold_scales_with_retained_repeats():
+    unresolved = evaluate_associativity(
+        ((0, 0, 0, 17), (0, 0, 1, 15)), domain_size=2, mode="noisy",
+    )
+    resolved = evaluate_associativity(
+        ((0, 0, 0, 20), (0, 0, 1, 12)), domain_size=2, mode="noisy",
+    )
+    assert (0, 0, 0) not in unresolved.resolved_facts
+    assert (0, 0, 0) in resolved.resolved_facts
+
+
 def _learn_feedback(engine, facts):
     if not engine._episode_active:
         engine.begin_episode()

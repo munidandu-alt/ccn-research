@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 
 from ccn.engine import CellResult, Packet
 from .signals import (
-    SignalErrorCode, SignalKind, _SIGNAL_KIND_CODES, decode_gate_request,
+    LawGateStatus, SignalErrorCode, SignalKind, _SIGNAL_KIND_CODES,
+    decode_gate_request, decode_law_backed, decode_law_gate_update,
 )
 
 
@@ -28,6 +29,7 @@ class Gt:
 
     cell_id: str
     output_target: str | None = None
+    require_law_version: bool = False
     initial_persistent_state: tuple = field(init=False, default=())
     initial_transient_state: tuple = field(init=False, default=())
 
@@ -36,6 +38,8 @@ class Gt:
             raise ValueError("cell_id must be a non-empty string")
         if self.output_target is not None and (not isinstance(self.output_target, str) or not self.output_target):
             raise ValueError("output_target must be a non-empty string or None")
+        if not isinstance(self.require_law_version, bool):
+            raise ValueError("require_law_version must be a bool")
 
     @property
     def target(self) -> str:
@@ -77,6 +81,8 @@ class Gt:
         pending.extend(packet for packet in data
                        if packet.kind not in _UNCERTAINTY_KINDS)
         active_rules = tuple(sorted(rules.items()))
+        persistent = persistent_state or (0, int(LawGateStatus.UNAVAILABLE))
+        current_law_version, current_law_status = persistent
         required = max(1, len(packets) + len(pending) * max(1, len(active_rules)) + len(malformed))
         if required > operation_budget:
             return CellResult((), max(1, len(packets)), transient_state,
@@ -96,12 +102,65 @@ class Gt:
             causes.append((packet,))
 
         if not active_rules:
-            new_pending = tuple(pending)
+            if self.require_law_version:
+                new_pending = tuple(packet for packet in pending
+                                    if packet.kind != SignalKind.LAW_BACKED.value)
+                for packet in pending:
+                    if packet.kind != SignalKind.LAW_BACKED.value:
+                        continue
+                    try:
+                        _, inner_kind, _ = decode_law_backed(packet.payload)
+                        kind_code = _SIGNAL_KIND_CODES[inner_kind]
+                    except (TypeError, ValueError, IndexError):
+                        outputs.append(Packet(
+                            self.cell_id, self.target, SignalKind.ERROR.value,
+                            (SignalErrorCode.MALFORMED_LAW_BACKED.value,),
+                        ))
+                        causes.append((packet,))
+                        continue
+                    outputs.append(Packet(
+                        self.cell_id, self.target, SignalKind.GATE_CLOSED.value,
+                        (0, kind_code),
+                    ))
+                    causes.append((packet,))
+            else:
+                new_pending = tuple(pending)
         else:
             new_pending = ()
             # One decision per packet. Any matching rule opens; the lowest
             # matching gate ID gives the deterministic report label.
             for packet in pending:
+                if self.require_law_version and packet.kind == SignalKind.LAW_BACKED.value:
+                    try:
+                        requested_version, inner_kind, inner_payload = decode_law_backed(packet.payload)
+                    except (TypeError, ValueError, IndexError):
+                        outputs.append(Packet(
+                            self.cell_id, self.target, SignalKind.ERROR.value,
+                            (SignalErrorCode.MALFORMED_LAW_BACKED.value,),
+                        ))
+                        causes.append((packet,))
+                        continue
+                    kind_code = _SIGNAL_KIND_CODES[inner_kind]
+                    matches = [gate_id for gate_id, allowed in active_rules
+                               if allowed == kind_code]
+                    if (current_law_status == int(LawGateStatus.ACCEPTED)
+                            and requested_version == current_law_version and matches):
+                        outputs.append(Packet(
+                            self.cell_id, self.target, inner_kind, inner_payload,
+                        ))
+                        causes.append((packet,))
+                        outputs.append(Packet(
+                            self.cell_id, self.target, SignalKind.GATE_OPEN.value,
+                            (matches[0], kind_code),
+                        ))
+                    else:
+                        gate_id = matches[0] if matches else active_rules[0][0]
+                        outputs.append(Packet(
+                            self.cell_id, self.target, SignalKind.GATE_CLOSED.value,
+                            (gate_id, kind_code),
+                        ))
+                    causes.append((packet,))
+                    continue
                 kind_code = _SIGNAL_KIND_CODES.get(packet.kind, 0)
                 matches = [gate_id for gate_id, allowed in active_rules if allowed == kind_code]
                 if matches:
@@ -122,4 +181,26 @@ class Gt:
                           (active_rules, new_pending), packet_causes=tuple(causes))
 
     def learn(self, feedback, persistent_state, operation_budget):
-        return CellResult((), max(1, len(feedback)), persistent_state)
+        if not self.require_law_version or not feedback:
+            return CellResult((), max(1, len(feedback)), persistent_state)
+        version, status = persistent_state or (0, int(LawGateStatus.UNAVAILABLE))
+        if any(packet.episode_incomplete for packet in feedback):
+            updated = (version, int(LawGateStatus.UNAVAILABLE))
+        else:
+            updates = []
+            for packet in feedback:
+                if packet.kind != SignalKind.LAW_GATE_UPDATE.value:
+                    continue
+                try:
+                    updates.append(decode_law_gate_update(packet.payload))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            for update_version, update_status in sorted(updates):
+                if update_version >= version:
+                    version, status = update_version, int(update_status)
+            updated = (version, status)
+        operations = max(1, len(feedback))
+        if operations > operation_budget:
+            return CellResult((), max(1, len(feedback)), persistent_state,
+                              budget_exhausted=True, required_operations=operations)
+        return CellResult((), operations, updated)

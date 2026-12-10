@@ -36,6 +36,16 @@ class SignalKind(str, Enum):
     REGULATE_LEARNING = "regulate_learning"
     CHAIN_REQUEST = "chain_request"
     LAW_OBSERVATION = "law_observation"
+    LAW_GATE_UPDATE = "law_gate_update"
+    LAW_BACKED = "law_backed"
+
+
+class LawGateStatus(int, Enum):
+    UNAVAILABLE = 0
+    ACCEPTED = 1
+    REJECTED = 2
+    RETRACTED = 3
+    INCONSISTENT = 4
 
 
 class SignalErrorCode(int, Enum):
@@ -45,6 +55,7 @@ class SignalErrorCode(int, Enum):
     MALFORMED_EVALUATION = 4
     MALFORMED_GATE_REQUEST = 5
     MALFORMED_REGULATION = 6
+    MALFORMED_LAW_BACKED = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -499,3 +510,60 @@ def decode_law_observation(payload: tuple[int, ...]) -> tuple[int, int, int, int
     if not isinstance(support_count, int) or isinstance(support_count, bool) or support_count < 1:
         raise ValueError("Law-observation support count must be a positive integer")
     return left, right, value, support_count
+
+
+def encode_law_gate_update(version: int, status: LawGateStatus | int) -> tuple[int, int]:
+    _require_nonnegative(version, "law version")
+    if isinstance(status, bool):
+        raise ValueError("Invalid law-gate status")
+    try:
+        status_code = LawGateStatus(status)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid law-gate status") from exc
+    return version, int(status_code)
+
+
+def decode_law_gate_update(payload: tuple[int, ...]) -> tuple[int, LawGateStatus]:
+    if not isinstance(payload, tuple) or len(payload) != 2:
+        raise ValueError("Malformed law-gate update")
+    version, status_code = payload
+    _require_nonnegative(version, "law version")
+    _require_nonnegative(status_code, "law-gate status")
+    try:
+        return version, LawGateStatus(status_code)
+    except ValueError as exc:
+        raise ValueError("Unknown law-gate status") from exc
+
+
+_LAW_BACKABLE_KINDS = frozenset({
+    SignalKind.COMPOSE_REQUEST.value,
+    SignalKind.COMPOSITION.value,
+    SignalKind.FACT_QUERY.value,
+})
+
+
+def encode_law_backed(
+    version: int, kind: str, payload: tuple[int, ...] = (),
+) -> tuple[int, ...]:
+    _require_nonnegative(version, "law version")
+    if kind not in _LAW_BACKABLE_KINDS:
+        raise ValueError("Signal kind is not a law-backed work item")
+    if not isinstance(payload, tuple):
+        raise ValueError("Law-backed payload must be a tuple")
+    for item in payload:
+        _require_nonnegative(item, "law-backed payload item")
+    return version, _SIGNAL_KIND_CODES[kind], *payload
+
+
+def decode_law_backed(payload: tuple[int, ...]) -> tuple[int, str, tuple[int, ...]]:
+    if not isinstance(payload, tuple) or len(payload) < 2:
+        raise ValueError("Malformed law-backed work item")
+    version, kind_code, *inner_payload = payload
+    _require_nonnegative(version, "law version")
+    _require_nonnegative(kind_code, "law-backed signal code")
+    kind = _SIGNAL_KINDS_BY_CODE.get(kind_code)
+    if kind not in _LAW_BACKABLE_KINDS:
+        raise ValueError("Invalid law-backed signal kind")
+    for item in inner_payload:
+        _require_nonnegative(item, "law-backed payload item")
+    return version, kind, tuple(inner_payload)

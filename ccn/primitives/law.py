@@ -96,7 +96,10 @@ def _resolved_facts(
             continue
         top_value, top_count = ranked[0]
         runner_up = ranked[1][1] if len(ranked) > 1 else 0
-        if top_count >= 8 and top_count - runner_up >= 3:
+        total_count = sum(counts.values())
+        minimum_support = (total_count + 1) // 2
+        minimum_margin = (3 * total_count + 15) // 16
+        if top_count >= minimum_support and top_count - runner_up >= minimum_margin:
             resolved[key] = top_value
     return resolved
 

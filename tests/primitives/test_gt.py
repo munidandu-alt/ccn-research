@@ -1,8 +1,11 @@
 import pytest
 
-from ccn.engine import Engine, RunStatus
+from ccn.engine import Engine, Packet, RunStatus
 from ccn.primitives.gt import Gt
-from ccn.primitives.signals import SignalErrorCode, SignalKind, encode_gate_request
+from ccn.primitives.signals import (
+    LawGateStatus, SignalErrorCode, SignalKind, encode_gate_request,
+    encode_law_backed, encode_law_gate_update,
+)
 from conftest import OverflowSource, assert_no_world_generator_access, primitive_engine
 
 
@@ -123,6 +126,68 @@ def test_gt_malformed_request_is_reported(probe):
     assert engine.transient_state("probe")[0][3] == (
         SignalErrorCode.MALFORMED_GATE_REQUEST.value,
     )
+
+
+def _set_law_gate_state(engine, version, status):
+    if not engine.episode_active:
+        engine.begin_episode()
+    engine.end_episode([Packet(
+        None, "gt", SignalKind.LAW_GATE_UPDATE.value,
+        encode_law_gate_update(version, status),
+    )])
+    result = engine.run_until_quiescent()
+    assert result.status is RunStatus.QUIESCENT
+
+
+def test_gt_opens_only_current_accepted_law_version_and_blocks_retraction(probe):
+    gate = Gt("gt", "probe", require_law_version=True)
+    engine = primitive_engine(
+        [gate, probe],
+        [(None, "gt", SignalKind.GATE_REQUEST.value),
+         (None, "gt", SignalKind.LAW_BACKED.value),
+         (None, "gt", SignalKind.LAW_GATE_UPDATE.value),
+         (None, "gt", SignalKind.COMPOSITION.value)],
+    )
+    _set_law_gate_state(engine, 3, LawGateStatus.ACCEPTED)
+    engine.begin_episode()
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(4, SignalKind.COMPOSITION.value))
+    engine.inject("gt", SignalKind.LAW_BACKED.value,
+                  encode_law_backed(3, SignalKind.COMPOSITION.value, (7, 42)))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    observed = engine.transient_state("probe")
+    assert any(row[2] == SignalKind.COMPOSITION.value and row[3] == (7, 42)
+               for row in observed)
+
+    engine.end_episode()
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    _set_law_gate_state(engine, 4, LawGateStatus.ACCEPTED)
+    engine.begin_episode()
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(4, SignalKind.COMPOSITION.value))
+    engine.inject("gt", SignalKind.LAW_BACKED.value,
+                  encode_law_backed(3, SignalKind.COMPOSITION.value, (7, 99)))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    observed = engine.transient_state("probe")
+    assert not any(row[2] == SignalKind.COMPOSITION.value and row[3] == (7, 99)
+                   for row in observed)
+    assert any(row[2] == SignalKind.GATE_CLOSED.value and row[3] == (4, 15)
+               for row in observed)
+
+    engine.end_episode()
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    _set_law_gate_state(engine, 5, LawGateStatus.RETRACTED)
+    engine.begin_episode()
+    engine.inject("gt", SignalKind.GATE_REQUEST.value,
+                  encode_gate_request(4, SignalKind.COMPOSITION.value))
+    engine.inject("gt", SignalKind.LAW_BACKED.value,
+                  encode_law_backed(4, SignalKind.COMPOSITION.value, (7, 100)))
+    assert engine.run_until_quiescent().status is RunStatus.QUIESCENT
+    observed = engine.transient_state("probe")
+    assert not any(row[2] == SignalKind.COMPOSITION.value and row[3] == (7, 100)
+                   for row in observed)
+    assert any(row[2] == SignalKind.GATE_CLOSED.value and row[3] == (4, 15)
+               for row in observed)
 
 
 def test_gt_budget_exhaustion_emits_no_partial_gate_results(probe):
