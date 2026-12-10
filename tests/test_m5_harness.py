@@ -1,0 +1,54 @@
+from experiments.experiment_005_m5 import (
+    _is_associative, _mutated_table, _shuffle_labels, run_m12_case, write_csv,
+)
+from experiments.worlds_m12 import world
+
+
+def test_mutation_control_is_seeded_and_changes_exactly_k_keys():
+    base = world("D4", 0)
+    first, first_keys = _mutated_table(base, 0, 0, 2)
+    second, second_keys = _mutated_table(base, 0, 0, 2)
+
+    assert first == second
+    assert first_keys == second_keys
+    assert len(first_keys) == 2
+    assert {key for key in base if base[key] != first[key]} == set(first_keys)
+    assert not _is_associative(first)
+
+
+def test_label_shuffle_preserves_pair_multiset_and_label_multiset():
+    rows = ((0, 1, 2), (0, 2, 4), (2, 3, 6), (7, 1, 5))
+    shuffled = _shuffle_labels(rows, 123)
+
+    assert sorted((a, b) for a, b, _ in shuffled) == sorted((a, b) for a, b, _ in rows)
+    assert sorted(value for _, _, value in shuffled) == sorted(value for _, _, value in rows)
+    assert shuffled == _shuffle_labels(rows, 123)
+
+
+def test_step4_single_case_harness_emits_all_comparators_and_suites():
+    rows = run_m12_case(0, "D4", 8, 0.0, 20_000)
+
+    assert len(rows) == 12
+    assert {row["model"] for row in rows} == {
+        "Frequency", "Neural-32", "Constraint-no-law", "Constraint-majority",
+        "M4 CCN-µ", "M5 CCN-µ",
+    }
+    assert {row["suite"] for row in rows} == {"seen", "heldout"}
+    assert all(row["dataset"] == "M1.2" for row in rows)
+
+
+def test_harness_writes_per_seed_paired_mutation_counts(tmp_path):
+    common = {
+        "dataset": "M1.2", "control": "mutation-1", "source_world": "D4",
+        "mutation_count": 1, "mutation_detectable": False, "regime": 16,
+        "noise": 0.0, "suite": "heldout", "seed": 0,
+    }
+    rows = [
+        {**common, "model": "M5 CCN-µ", "wrong_answer_count": 2},
+        {**common, "model": "Constraint-majority", "wrong_answer_count": 1},
+    ]
+
+    write_csv(tmp_path / "m5.csv", rows)
+    paired = (tmp_path / "m5_mutation_paired.csv").read_text(encoding="utf-8")
+
+    assert "2,1,1,0" in paired

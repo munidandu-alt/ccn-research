@@ -109,3 +109,17 @@ class M5CCNMicroBenchmark(CCNMicroBenchmark):
                 or evaluation.status not in (RunStatus.QUIESCENT, RunStatus.INCOMPLETE):
             return PairPrediction(None, 0.0, S.INCOMPLETE)
         return PairPrediction(value, 1.0 if value is not None else 0.0, status)
+
+    def predict_chain(self, *predicates, key_stride=8):
+        """Follow an M1 predicate path through repeated in-network pair queries."""
+        if not 2 <= len(predicates) <= 8:
+            raise ValueError("A chain query must contain 2–8 predicates")
+        if key_stride != 8:
+            raise ValueError("M5's operation domain uses key stride 8")
+        current = predicates[0]
+        for next_predicate in predicates[1:]:
+            prediction = self.predict_pair(current, next_predicate)
+            if prediction.status is not S.ANSWER:
+                return prediction
+            current = prediction.predicate
+        return PairPrediction(current, 1.0, S.ANSWER)

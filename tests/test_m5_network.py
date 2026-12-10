@@ -51,6 +51,16 @@ def test_heldout_pair_before_law_threshold_is_unknown():
     assert prediction.predicate is None
 
 
+def test_m5_m1_chain_adapter_queries_each_pair_through_network():
+    model = M5CCNMicroBenchmark.new_case(law_mode="clean")
+    model.fit(((1, 2, 3), (3, 4, 5)))
+
+    prediction = model.predict_chain(1, 2, 4)
+
+    assert prediction.status is S.ANSWER
+    assert prediction.predicate == 5
+
+
 @pytest.mark.parametrize("case", ["pending", "rejected"])
 def test_nonaccepted_law_abstains_before_store_broadcast(case):
     if case == "pending":
