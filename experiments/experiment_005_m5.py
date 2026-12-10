@@ -60,7 +60,7 @@ def _shuffle_labels(rows, seed: int):
     return tuple((row[0], row[1], label) for row, label in zip(rows, labels))
 
 
-def _model(name: str, seed: int, budget: int):
+def _model(name: str, seed: int, budget: int, noise: float = 0.0):
     if name == "Frequency":
         return FrequencyBaseline()
     if name == "Neural-32":
@@ -74,8 +74,11 @@ def _model(name: str, seed: int, budget: int):
     if name == "M4 CCN-µ":
         return CCNMicroBenchmark(operation_budget=budget, retain_causal_log=False)
     if name == "M5 CCN-µ":
-        return M5CCNMicroBenchmark.new_case(operation_budget=budget,
-                                             retain_causal_log=False)
+        return M5CCNMicroBenchmark.new_case(
+            law_mode="noisy" if noise > 0 else "clean",
+            operation_budget=budget,
+            retain_causal_log=False,
+        )
     raise ValueError(f"Unknown model {name}")
 
 
@@ -119,6 +122,7 @@ def _metrics_row(seed, kind, regime, noise, suite, model_name, model,
     row = {
         "dataset": labels.get("dataset", "M1.2"), "control": labels.get("control", "none"),
         "source_world": labels.get("source_world"), "mutation_count": labels.get("mutation_count"),
+        "mutation_detectable": labels.get("mutation_detectable"),
         "seed": seed, "world": kind, "model": model_name, "regime": regime,
         "noise": noise, "suite": suite, "structure": shape,
         "structure_checks": checks, "violations": violations,
@@ -169,9 +173,12 @@ def run_m12_case(seed, kind, regime, noise, budget, *, control="none",
         table = world(kind, seed)
         mutated_keys = ()
     seen, held = split(table, seed, regime)
-    train_rows = tuple(observations(seen, seed, repeats=16, noise=noise))
+    train_base = tuple(seen)
     if control == "label-shuffled":
-        train_rows = _shuffle_labels(train_rows, seed + 700000 + regime + int(noise * 100))
+        train_base = _shuffle_labels(
+            train_base, seed + 700000 + regime + int(noise * 100),
+        )
+    train_rows = tuple(observations(train_base, seed, repeats=16, noise=noise))
     labels = {"control": control, "source_world": source_world,
               "mutation_count": mutation_count,
               "mutation_detectable": (any(key in set((a, b) for a, b, _ in seen)
@@ -179,7 +186,7 @@ def run_m12_case(seed, kind, regime, noise, budget, *, control="none",
                                       if mutated_keys else None)}
     output = []
     for model_name in MODEL_NAMES:
-        model = _model(model_name, seed, budget)
+        model = _model(model_name, seed, budget, noise)
         train_ms = _train(model, model_name, train_rows)
         for suite, rows in (("seen", seen), ("heldout", held)):
             output.append(_metrics_row(seed, kind, regime, noise, suite, model_name,
@@ -244,16 +251,14 @@ def all_m12_cases(seeds, budget):
 
 def write_csv(path: Path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
+    rows = list(rows)
     groups = defaultdict(list)
     paired_wrong = defaultdict(dict)
-    fieldnames = None
+    fieldnames = list(dict.fromkeys(key for row in rows for key in row))
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = None
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
         for row in rows:
-            if writer is None:
-                fieldnames = list(row.keys())
-                writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
-                writer.writeheader()
             writer.writerow(row)
             group_key = tuple(row.get(key) for key in
                               ("dataset", "control", "source_world", "mutation_count",
@@ -329,7 +334,8 @@ def write_csv(path: Path, rows):
     with paired_summary_path.open("w", newline="", encoding="utf-8") as handle:
         fields = ("source_world", "mutation_count", "mutation_detectable", "regime",
                   "noise", "mean_difference", "ci95_low", "ci95_high", "n",
-                  "criterion_violations", "all_seeds_pass")
+                  "sum_m5_wrong_answers", "sum_constraint_majority_wrong_answers",
+                  "criterion_pass", "criterion_violations", "all_seeds_pass")
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         for key, group in sorted(paired_groups.items(), key=lambda item: repr(item[0])):
@@ -337,17 +343,30 @@ def write_csv(path: Path, rows):
             mean = statistics.mean(values)
             half = (1.96 * statistics.stdev(values) / (len(values) ** 0.5)
                     if len(values) > 1 else None)
+            sum_m5 = sum(row["m5_wrong_answer_count"] for row in group)
+            sum_constraint = sum(
+                row["constraint_majority_wrong_answer_count"] for row in group
+            )
             writer.writerow(dict(zip(fields[:5], key), mean_difference=mean,
                                  ci95_low=mean - half if half is not None else None,
                                  ci95_high=mean + half if half is not None else None,
                                  n=len(values),
+                                 sum_m5_wrong_answers=sum_m5,
+                                 sum_constraint_majority_wrong_answers=sum_constraint,
+                                 criterion_pass=int(sum_m5 <= sum_constraint),
                                  criterion_violations=sum(value > 0 for value in values),
                                  all_seeds_pass=int(all(value <= 0 for value in values))))
     return summary_path
 
 
-def _smoke_rows(seed, world_name, regime, noise, budget):
-    return run_m12_case(seed, world_name, regime, noise, budget)
+def _smoke_rows(seed, world_name, regime, noise, budget, control,
+                mutation_count, source_world):
+    if control == "mutation":
+        mutation_label = f"mutation-{mutation_count}"
+        return run_m12_case(seed, source_world, regime, noise, budget,
+                            control=mutation_label, mutation_count=mutation_count,
+                            source_world=source_world)
+    return run_m12_case(seed, world_name, regime, noise, budget, control=control)
 
 
 def main():
@@ -358,6 +377,9 @@ def main():
     parser.add_argument("--world", choices=WORLDS, default="D4")
     parser.add_argument("--regime", choices=REGIMES, type=int, default=8)
     parser.add_argument("--noise", choices=(0.0, 0.2), type=float, default=0.0)
+    parser.add_argument("--control", choices=("none", "label-shuffled", "mutation"), default="none")
+    parser.add_argument("--mutation-count", choices=MUTATION_COUNTS, type=int, default=1)
+    parser.add_argument("--source-world", choices=("D4", "C8"), default="D4")
     parser.add_argument("--budget", type=int, default=20_000)
     parser.add_argument("--output", default="results/m5_step4.csv")
     args = parser.parse_args()
@@ -371,7 +393,9 @@ def main():
     if args.full:
         rows = all_m12_cases(SEEDS, args.budget)
     else:
-        rows = _smoke_rows(args.seed, args.world, args.regime, args.noise, args.budget)
+        rows = _smoke_rows(args.seed, args.world, args.regime, args.noise,
+                            args.budget, args.control, args.mutation_count,
+                            args.source_world)
     summary = write_csv(path, rows)
     print(f"Wrote {path}, {summary}, and mutation paired detail/summary CSVs")
     if args.full:
