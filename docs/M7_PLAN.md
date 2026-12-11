@@ -210,3 +210,23 @@ The raw-log parity check in §2.2 runs on all 575,061 blocks as a predetermined 
 ## Amendment A2 (2026-12-11, pre-run clarification)
 
 Mining decisions are made once per training sample, after all of its blocks are processed (fixed-n test), so the §4 Clopper-Pearson/Bonferroni guarantee applies without optional-stopping inflation. At sample end a candidate is ACCEPTED if the bound is met; otherwise REJECTED if n_L > 0 (the bound can no longer be met within the sample), or PENDING if n_L = 0. Every record reports n_L and v_L. Re-testing an accepted record on later evidence, and RETRACTED, apply only to the streaming phase (§7.3, Step 6). Step 1 showed strong drift (E3: 137,416 train blocks vs 9 in calibration; E4: 129,295 vs 0), so C1 reports the UNDEFINED share next to holdout precision for every regime.
+
+## Amendment A3 (2026-12-11, pre-run clarification)
+
+(1) Marginal stratum, reporting only. An accepted candidate is marginal-implied in a sample if it holds there because of single-event presence alone: EXCL(i,j) where i or j has zero occurrences in the sample, or IMP(j->i) where i is present in every sample block. Every accepted-count, C1 precision and anomaly result is reported for all accepted candidates and for the non-marginal stratum. Acceptance rules are unchanged.
+
+(2) C2 conditions. N1 order null and N2 count-permutation null, each at n=16,000 and 64,000. D decoys: one condition per (family, rho in {2e,5e,20e}, n). N3: descriptive, on the untransformed calibration window. 2,000 runs per condition. Each run uses its own seed: it builds its own null or decoy population from all 111,645 calibration-normal blocks, labels all 2,523 candidates on that population with the evaluator, then samples n blocks without replacement and mines with Flat-N. In D runs, the target is drawn uniformly per run from the family's eligible targets (TRUE at e on the calibration window with >=20,000 informative blocks). A family with no eligible target is reported, not failed.
+
+(3) Decoy edits. Choose k = ceil(rho * n_inf) of the target's informative, non-violating blocks, uniformly by run seed. Edit each so it violates the target:
+
+- equality: insert one i right after the last i, or after the last j if c_i=0;
+- implication: delete all i;
+- precedence: move the first j to just before the first i;
+- exclusion: insert the absent event of the pair at a seeded position;
+- bound: insert copies of i after its last occurrence until c_i = K+1.
+
+Assert that the target is FALSE on the decoy population.
+
+(4) Seeds 30,100,000-30,171,999, 2,000 consecutive seeds per condition in the committed condition table. Dry runs use 30,900,000+ only.
+
+(5) Gate per §5: in every N1, N2 and D condition, the one-sided 95% Clopper-Pearson upper bound on the rate of runs with >=1 accepted FALSE candidate is <= 1%. Also report target acceptance, per-candidate false accepts, and the marginal stratum.
