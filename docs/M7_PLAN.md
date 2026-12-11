@@ -230,3 +230,5 @@ Assert that the target is FALSE on the decoy population.
 (4) Seeds 30,100,000-30,171,999, 2,000 consecutive seeds per condition in the committed condition table. Dry runs use 30,900,000+ only.
 
 (5) Gate per §5: in every N1, N2 and D condition, the one-sided 95% Clopper-Pearson upper bound on the rate of runs with >=1 accepted FALSE candidate is <= 1%. Also report target acceptance, per-candidate false accepts, and the marginal stratum.
+
+Step 4 graph lock: see [M7_STEP4_GRAPH.md](M7_STEP4_GRAPH.md). The graph and candidate partition W are fixed before Step 4 measurements.
