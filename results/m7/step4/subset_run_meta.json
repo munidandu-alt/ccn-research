@@ -1,0 +1,17 @@
+{
+  "accepted_ids_match_failures": 0,
+  "command": "python -m experiments.experiment_007_m7_step4 --subset --workers 8",
+  "end_time_utc": "2026-12-11T16:37:31Z",
+  "holdout_environment_variable_set": false,
+  "holdout_open": false,
+  "mismatch_count": 0,
+  "mode": "subset",
+  "network_spec_digest": "70066ea07a43bbab0559f5e2a588f015fa87cf998853a50fc9e3499cea43f9db",
+  "process_cpu_seconds": 0.953125,
+  "runs": 1800,
+  "source_commit": "54ab10acff7ab0f7bfba3275826084412156b68e",
+  "start_time_utc": "2026-12-11T08:29:46Z",
+  "status": "PASS",
+  "wall_seconds": 29264.6553273201,
+  "workers": 8
+}

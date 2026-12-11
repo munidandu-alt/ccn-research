@@ -1,0 +1,19 @@
+{
+  "I1_changed_non_BE": 0,
+  "budget_exhausted": 34,
+  "cases": 1980,
+  "command": ".venv/Scripts/python.exe -m experiments.perf_sprint --seeds 0-9 --workers 8 --output results/perf/m7_step4_gate1_dev0_9.jsonl",
+  "holdout_environment_variable_set": false,
+  "holdout_open": false,
+  "queries": 126720,
+  "raw_non_be_hash": "277e037493359d79285bc8fef801b1d5f491d63d843696b3bc0f8fc01b83fe5a",
+  "registered_fixed_hash_note": "M7_PLAN.md's daced6b1650ab464a5bcffbdee4ebc025d79403f2c976150a07b5fbc4cdf28c9 is for the 7,000,000-7,000,099 archive and is not comparable to dev seeds 0-9; same-seed dev reference hash is fbd9696c06815b2eb3ff75f1ff1e7ac13538046acfb0175e9ef0b9678541c53f.",
+  "same_seed_hash": "fbd9696c06815b2eb3ff75f1ff1e7ac13538046acfb0175e9ef0b9678541c53f",
+  "same_seed_hash_equal": true,
+  "same_seed_reference": "results/perf/dev_baseline_ace824a.jsonl.gz",
+  "source_commit": "54ab10acff7ab0f7bfba3275826084412156b68e",
+  "status": "PASS_SAME_SEED_BASELINE",
+  "wall_seconds": 58.0,
+  "workers": 8,
+  "wrong_answers": 0
+}
