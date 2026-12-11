@@ -7,6 +7,7 @@ import numpy as np
 
 from experiments.m7_calibration import (
     _eligibility_by_family,
+    _false_accepted_ids,
     _marginal_flag,
     clopper_pearson_upper,
     load_committed_condition_table,
@@ -195,3 +196,12 @@ def test_decoy_eligibility_reads_separate_evaluator_records():
     false_labels = (CandidateTruth(candidate.candidate_id, 24_000, 1_000, "FALSE"),)
     result = _eligibility_by_family(false_labels, (candidate,), minimum_informative=20_000)
     assert result["equality"] == ()
+
+
+def test_false_acceptance_check_reads_separate_evaluator_records():
+    labels = (
+        CandidateTruth("EQ:E1=E2", 24_000, 1_000, "FALSE"),
+        CandidateTruth("IMP:E2->E1", 24_000, 0, "TRUE"),
+    )
+    index = {record.candidate_id: i for i, record in enumerate(labels)}
+    assert _false_accepted_ids(list(index), index, labels) == ["EQ:E1=E2"]

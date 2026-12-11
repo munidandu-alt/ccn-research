@@ -133,6 +133,16 @@ def _candidate_truth_index(candidates: tuple[Candidate, ...]) -> dict[str, int]:
     return {candidate.candidate_id: index for index, candidate in enumerate(candidates)}
 
 
+def _false_accepted_ids(
+    accepted_ids: list[str], truth_index: dict[str, int], population_labels: tuple[Any, ...]
+) -> list[str]:
+    return [
+        candidate_id
+        for candidate_id in accepted_ids
+        if population_labels[truth_index[candidate_id]].truth == "FALSE"
+    ]
+
+
 def _marginal_flag(candidate: Candidate, sample_counts: np.ndarray) -> bool:
     i = sample_counts[:, EVENT_IDS.index(candidate.i)]
     if candidate.family == "exclusion":
@@ -253,11 +263,7 @@ def _run_one_condition(
         mined = numpy_flat.mine(sample_counts, sample_first, sample_refs)
         accepted_records = [record for record in mined.records if record.status == "ACCEPTED"]
         accepted_ids = [record.candidate.candidate_id for record in accepted_records]
-        false_ids = [
-            record.candidate.candidate_id
-            for record in accepted_records
-            if population_labels.truths[truth_index[record.candidate.candidate_id]] == "FALSE"
-        ]
+        false_ids = _false_accepted_ids(accepted_ids, truth_index, population_labels)
         marginal_ids = [record.candidate.candidate_id for record in accepted_records if _marginal_flag(record.candidate, sample_counts)]
         non_marginal_ids = [record.candidate.candidate_id for record in accepted_records if record.candidate.candidate_id not in set(marginal_ids)]
         target_id = candidates[target_index].candidate_id if target_index is not None else ""
