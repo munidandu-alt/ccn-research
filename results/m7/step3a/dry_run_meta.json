@@ -1,0 +1,23 @@
+{
+  "condition_count": 36,
+  "condition_execution_process_cpu_seconds": 5922.125,
+  "condition_execution_wall_seconds": 1632.6272118999914,
+  "data_prep_seconds": 7.325381500006188,
+  "full_registered_runs": 72000,
+  "mode": "dry_run",
+  "projected_full_cpu_hours": 164.50347222222223,
+  "projected_full_wall_hours": 45.350755886110875,
+  "registered_seed_range": [
+    30100000,
+    30171999
+  ],
+  "requested_runs_per_condition": 20,
+  "run_seed_range": [
+    30900300,
+    30901019
+  ],
+  "total_run_rows": 720,
+  "vector_equivalence_runs": 160,
+  "vector_equivalence_seconds": 1181.4419045000104,
+  "workers": 8
+}
