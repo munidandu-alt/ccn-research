@@ -9,9 +9,13 @@ import math
 import os
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+
+# Keep each spawned worker's BLAS single-threaded; the outer process pool owns parallelism.
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["OMP_NUM_THREADS"] = "1"
 
 import numpy as np
 
@@ -40,6 +44,7 @@ from experiments.m7_data import DatasetLoader, SourceBlock
 from experiments.m7_encoder import EncodedBlock, encode_sample
 from experiments.m7_evaluator import evaluate_population_arrays
 from experiments.m7_flat import FlatNSeq
+from experiments.m7_fast_flat import FastFlat
 from experiments.m7_generators import (
     count_permutation_null,
     decoy_changed_features,
@@ -51,7 +56,8 @@ from experiments.m7_numpy_flat import NumpyFlat
 
 
 CONDITION_TABLE_PATH = RESULTS_ROOT / "step3a_conditions.csv"
-OUTPUT_ROOT = RESULTS_ROOT / "step3a"
+OUTPUT_ROOT = RESULTS_ROOT / "step3a_fast"
+REFERENCE_DRY_RUN = RESULTS_ROOT / "step3a" / "dry_run_per_run.csv"
 PER_RUN_FIELDS = (
     "condition_ordinal", "condition_id", "kind", "family", "rho", "sample_size",
     "seed", "run_status", "target_candidate", "target_accepted", "accepted_count",
@@ -160,21 +166,26 @@ def _population_for_run(
     blocks: list[SourceBlock],
     base_counts: np.ndarray,
     base_first: np.ndarray,
+    base_labels: tuple[Any, ...],
     candidates: tuple[Candidate, ...],
     eligible: dict[str, tuple[int, ...]],
-) -> tuple[np.ndarray, np.ndarray, int | None, str]:
+    fast_flat: FastFlat,
+) -> tuple[np.ndarray, np.ndarray, int | None, str, tuple[Any, ...]]:
     target_index: int | None = None
     run_status = "OK"
     if condition.kind == "N1":
         counts, first = order_null(base_counts, rng)
+        labels = fast_flat.relabel_precedence(base_labels, counts, first)
     elif condition.kind == "N2":
         counts, first = count_permutation_null(base_counts, rng)
+        labels = fast_flat.label_population(counts, first)
     elif condition.kind == "N3":
         counts, first = base_counts, base_first
+        labels = base_labels
     elif condition.kind == "D":
         family_targets = eligible[condition.family]
         if not family_targets:
-            return base_counts, base_first, None, "NO_ELIGIBLE_TARGET"
+            return base_counts, base_first, None, "NO_ELIGIBLE_TARGET", base_labels
         target_index = family_targets[int(rng.integers(0, len(family_targets)))]
         target = candidates[target_index]
         changed_counts, changed_first, changed_indices = decoy_changed_features(
@@ -190,15 +201,22 @@ def _population_for_run(
         first = base_first.copy()
         counts[list(changed_indices)] = changed_counts
         first[list(changed_indices)] = changed_first
-        target_info, target_violations = NumpyFlat._masks(target, counts, first)
-        target_n = int(np.count_nonzero(target_info))
-        target_v = int(np.count_nonzero(target_info & target_violations))
+        labels = fast_flat.update_population_labels(
+            base_labels,
+            base_counts[list(changed_indices)],
+            base_first[list(changed_indices)],
+            changed_counts,
+            changed_first,
+        )
+        target_label = labels[target_index]
+        target_n = target_label.informative_count
+        target_v = target_label.violation_count
         target_truth = "UNDEFINED" if target_n == 0 else "TRUE" if target_v / target_n <= EPSILON else "FALSE"
         if target_truth != "FALSE":
             raise AssertionError(f"Decoy failed to falsify target {target.candidate_id}")
     else:
         raise ValueError(f"Unknown M7 condition kind: {condition.kind}")
-    return counts, first, target_index, run_status
+    return counts, first, target_index, run_status, labels
 
 
 def _run_one_condition(
@@ -206,15 +224,17 @@ def _run_one_condition(
     blocks: list[SourceBlock],
     base_counts: np.ndarray,
     base_first: np.ndarray,
+    base_labels: tuple[Any, ...],
     candidates: tuple[Candidate, ...],
     eligible: dict[str, tuple[int, ...]],
     dry_run: bool,
+    fast_flat: FastFlat,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     condition_start = time.perf_counter()
     runs = DRY_RUNS_PER_CONDITION if dry_run else RUNS_PER_CONDITION
     seed_start = condition.dry_seed_start if dry_run else condition.registered_seed_start
     seed_purpose = SMOKE_PURPOSE if dry_run else "null_and_decoy_runs"
-    numpy_flat = NumpyFlat()
+    numpy_flat = fast_flat
     truth_index = _candidate_truth_index(candidates)
     rows: list[dict[str, Any]] = []
     elapsed_sum = 0.0
@@ -223,8 +243,8 @@ def _run_one_condition(
         seed = seed_start + run_index
         rng = np.random.default_rng(derive_seed(seed_purpose, seed))
         run_start = time.perf_counter()
-        counts, first, target_index, run_status = _population_for_run(
-            condition, rng, blocks, base_counts, base_first, candidates, eligible
+        counts, first, target_index, run_status, population_labels = _population_for_run(
+            condition, rng, blocks, base_counts, base_first, base_labels, candidates, eligible, fast_flat
         )
         if run_status == "NO_ELIGIBLE_TARGET":
             elapsed = time.perf_counter() - run_start
@@ -255,12 +275,10 @@ def _run_one_condition(
             })
             continue
 
-        population_labels = evaluate_population_arrays(candidates, counts, first, EPSILON)
         sample_indices = rng.choice(len(blocks), size=condition.sample_size, replace=False)
         sample_counts = counts[sample_indices]
         sample_first = first[sample_indices]
-        sample_refs = np.arange(condition.sample_size, dtype=np.int64)
-        mined = numpy_flat.mine(sample_counts, sample_first, sample_refs)
+        mined = numpy_flat.mine(sample_counts, sample_first)
         accepted_records = [record for record in mined.records if record.status == "ACCEPTED"]
         accepted_ids = [record.candidate.candidate_id for record in accepted_records]
         false_ids = _false_accepted_ids(accepted_ids, truth_index, population_labels)
@@ -293,7 +311,7 @@ def _run_one_condition(
             "index_lookups": mined.index_lookups,
             "check_evaluations": mined.check_evaluations,
             "bound_computations": mined.bound_computations,
-            "proof_evaluations": mined.proof_evaluations,
+            "proof_evaluations": 0,
             "elapsed_seconds": f"{elapsed:.6f}",
         })
 
@@ -352,15 +370,74 @@ def _write_csv(path: Path, fields: tuple[str, ...], rows: list[dict[str, Any]]) 
         writer.writerows(rows)
 
 
+DECISION_FIELDS = (
+    "target_candidate", "target_accepted", "accepted_count", "accepted_ids",
+    "false_accepted_count", "false_accepted_ids", "marginal_accepted_ids",
+    "non_marginal_accepted_ids",
+)
+
+
+def compare_dry_run_to_reference(
+    fast_rows: list[dict[str, Any]], reference_path: Path = REFERENCE_DRY_RUN
+) -> list[dict[str, Any]]:
+    """Compare all registered decision columns to the immutable Step 3a reference."""
+    if not reference_path.is_file():
+        raise FileNotFoundError(f"Committed Step 3a reference is required: {reference_path}")
+    with reference_path.open("r", encoding="utf-8", newline="") as stream:
+        reference_rows = list(csv.DictReader(stream))
+    key = lambda row: (row["condition_id"], str(row["seed"]))
+    reference = {key(row): row for row in reference_rows}
+    if len(reference) != len(reference_rows):
+        raise ValueError("Step 3a reference contains duplicate condition/seed rows")
+    fast = {key(row): row for row in fast_rows}
+    if len(fast) != len(fast_rows):
+        raise ValueError("Fast dry run contains duplicate condition/seed rows")
+    if set(reference) != set(fast):
+        raise ValueError("Fast dry-run condition/seed keys differ from Step 3a reference")
+    per_condition: dict[str, dict[str, Any]] = {}
+    for row_key in sorted(reference):
+        ref_row, fast_row = reference[row_key], fast[row_key]
+        condition_id = row_key[0]
+        summary = per_condition.setdefault(condition_id, {
+            "condition_id": condition_id,
+            "reference_rows": 0,
+            "fast_rows": 0,
+            "decision_mismatch_rows": 0,
+            **{f"{field}_mismatches": 0 for field in DECISION_FIELDS},
+        })
+        summary["reference_rows"] += 1
+        summary["fast_rows"] += 1
+        row_mismatch = False
+        for field in DECISION_FIELDS:
+            if ref_row[field] != str(fast_row[field]):
+                summary[f"{field}_mismatches"] += 1
+                row_mismatch = True
+        summary["decision_mismatch_rows"] += int(row_mismatch)
+    summaries = [per_condition[key] for key in sorted(per_condition)]
+    overall = {
+        "condition_id": "ALL",
+        "reference_rows": sum(row["reference_rows"] for row in summaries),
+        "fast_rows": sum(row["fast_rows"] for row in summaries),
+        "decision_mismatch_rows": sum(row["decision_mismatch_rows"] for row in summaries),
+        **{
+            f"{field}_mismatches": sum(row[f"{field}_mismatches"] for row in summaries)
+            for field in DECISION_FIELDS
+        },
+    }
+    summaries.append(overall)
+    return summaries
+
+
 def run_real_vector_equivalence(
     blocks: list[SourceBlock],
     base_counts: np.ndarray,
     candidates: tuple[Candidate, ...],
     eligible: dict[str, tuple[int, ...]],
 ) -> list[dict[str, Any]]:
-    """Compare NumPy and sequence miners on 20 real 16k samples per generator type."""
+    """Compare FastFlat, NumpyFlat and sequence mining on the fixed real samples."""
     candidate_by_index = candidates
     numpy_flat = NumpyFlat()
+    fast_flat = FastFlat(candidates)
     seq_flat = FlatNSeq()
     specs = [("N1", "")] + [("D", family) for family in CONDITION_FAMILIES] + [("N2", ""), ("N3", "")]
     rows: list[dict[str, Any]] = []
@@ -423,12 +500,19 @@ def run_real_vector_equivalence(
             counts, first = NumpyFlat.arrays_from_encoded(encoded)
             seq_result = seq_flat.mine(encoded)
             vec_result = numpy_flat.mine(counts, first, np.arange(len(encoded), dtype=np.int64))
+            fast_result = fast_flat.mine(counts, first)
             mismatch_ids = []
-            for seq_record, vec_record in zip(seq_result.records, vec_result.records, strict=True):
+            for seq_record, vec_record, fast_record in zip(
+                seq_result.records, vec_result.records, fast_result.records, strict=True
+            ):
                 seq_refs = seq_record.proof.informative_block_refs if seq_record.proof else None
                 vec_refs = vec_record.proof.informative_block_refs if vec_record.proof else None
                 if (seq_record.status, seq_record.n_L, seq_record.v_L, seq_refs) != (
                     vec_record.status, vec_record.n_L, vec_record.v_L, vec_refs
+                ):
+                    mismatch_ids.append(seq_record.candidate.candidate_id)
+                if (seq_record.status, seq_record.n_L, seq_record.v_L) != (
+                    fast_record.status, fast_record.n_L, fast_record.v_L
                 ):
                     mismatch_ids.append(seq_record.candidate.candidate_id)
             rows.append({
@@ -442,8 +526,102 @@ def run_real_vector_equivalence(
                 "mismatch_candidate_ids": json.dumps(mismatch_ids, separators=(",", ":")),
             })
             if mismatch_ids:
-                raise AssertionError(f"NumPy/sequence M7 disagreement: {kind}/{family}/{seed}: {mismatch_ids[:5]}")
+                raise AssertionError(f"FastFlat/NumPy/sequence M7 disagreement: {kind}/{family}/{seed}: {mismatch_ids[:5]}")
     return rows
+
+
+def run_real_population_cache_equivalence(
+    blocks: list[SourceBlock],
+    base_counts: np.ndarray,
+    base_first: np.ndarray,
+    candidates: tuple[Candidate, ...],
+    base_labels: tuple[Any, ...],
+    eligible: dict[str, tuple[int, ...]],
+) -> list[dict[str, Any]]:
+    """Check cached labels against full evaluator recomputation on real rows."""
+    fast_flat = FastFlat(candidates)
+    condition_by_case = {
+        (condition.kind, condition.family, condition.rho_label): condition
+        for condition in build_conditions()
+        if condition.sample_size == 64_000
+    }
+    cases = [("N1", "", ""), ("N2", "", ""), ("N3", "", "")]
+    cases.extend(("D", family, "20e") for family in CONDITION_FAMILIES)
+    rows: list[dict[str, Any]] = []
+    for kind, family, rho in cases:
+        condition = condition_by_case[(kind, family, rho)]
+        for repetition in range(5):
+            seed = condition.dry_seed_start + repetition
+            rng = np.random.default_rng(derive_seed(SMOKE_PURPOSE, seed))
+            counts, first, _target, run_status, cached = _population_for_run(
+                condition, rng, blocks, base_counts, base_first, base_labels,
+                candidates, eligible, fast_flat
+            )
+            if run_status != "OK":
+                raise AssertionError(f"Cache equivalence had no valid population: {condition.condition_id}/{seed}")
+            full = evaluate_population_arrays(candidates, counts, first, EPSILON)
+            mismatch_indices = [
+                index for index, (cached_label, full_label) in enumerate(zip(cached, full, strict=True))
+                if cached_label != full_label
+            ]
+            rows.append({
+                "condition_id": condition.condition_id,
+                "kind": kind,
+                "family": family,
+                "seed": seed,
+                "status": "PASS" if not mismatch_indices else "FAIL",
+                "mismatch_count": len(mismatch_indices),
+                "mismatch_candidate_ids": json.dumps(
+                    [candidates[index].candidate_id for index in mismatch_indices[:20]], separators=(",", ":")
+                ),
+            })
+            if mismatch_indices:
+                raise AssertionError(
+                    f"Cached population labels differ from full recomputation for "
+                    f"{condition.condition_id}/{seed}: {[candidates[i].candidate_id for i in mismatch_indices[:5]]}"
+                )
+    return rows
+
+
+_WORKER_CONTEXT: dict[str, Any] = {}
+
+
+def _initialize_condition_worker(
+    blocks: list[SourceBlock],
+    base_counts: np.ndarray,
+    base_first: np.ndarray,
+    base_labels: tuple[Any, ...],
+    candidates: tuple[Candidate, ...],
+    eligible: dict[str, tuple[int, ...]],
+    dry_run: bool,
+) -> None:
+    _WORKER_CONTEXT.clear()
+    _WORKER_CONTEXT.update({
+        "blocks": blocks,
+        "base_counts": base_counts,
+        "base_first": base_first,
+        "base_labels": base_labels,
+        "candidates": candidates,
+        "eligible": eligible,
+        "dry_run": dry_run,
+        "fast_flat": FastFlat(candidates),
+    })
+
+
+def _process_condition(condition: Condition) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not _WORKER_CONTEXT:
+        raise RuntimeError("M7 condition worker was not initialized")
+    return _run_one_condition(
+        condition,
+        _WORKER_CONTEXT["blocks"],
+        _WORKER_CONTEXT["base_counts"],
+        _WORKER_CONTEXT["base_first"],
+        _WORKER_CONTEXT["base_labels"],
+        _WORKER_CONTEXT["candidates"],
+        _WORKER_CONTEXT["eligible"],
+        _WORKER_CONTEXT["dry_run"],
+        _WORKER_CONTEXT["fast_flat"],
+    )
 
 
 def run_dry_or_registered(
@@ -461,8 +639,8 @@ def run_dry_or_registered(
     encoded = encode_sample(blocks)
     base_counts, base_first = NumpyFlat.arrays_from_encoded(encoded)
     del encoded
-    numpy_flat = NumpyFlat()
-    base_labels = evaluate_population_arrays(candidates, base_counts, base_first, EPSILON)
+    fast_flat = FastFlat(candidates)
+    base_labels = fast_flat.label_population(base_counts, base_first)
     eligible = _eligibility_by_family(base_labels, candidates)
     prep_seconds = time.perf_counter() - load_start
 
@@ -470,26 +648,35 @@ def run_dry_or_registered(
     equivalence_rows = run_real_vector_equivalence(blocks, base_counts, candidates, eligible)
     equivalence_seconds = time.perf_counter() - equivalence_start
     _write_csv(
-        output_root / "vector_equivalence.csv",
+        output_root / "fast_vector_equivalence.csv",
         ("kind", "family", "seed", "target_candidate", "sample_size", "status", "mismatches", "mismatch_candidate_ids"),
         equivalence_rows,
     )
+    cache_equivalence_rows: list[dict[str, Any]] = []
+    if dry_run:
+        cache_equivalence_rows = run_real_population_cache_equivalence(
+            blocks, base_counts, base_first, candidates, base_labels, eligible
+        )
+        _write_csv(
+            output_root / "population_cache_equivalence.csv",
+            ("condition_id", "kind", "family", "seed", "status", "mismatch_count", "mismatch_candidate_ids"),
+            cache_equivalence_rows,
+        )
 
     run_start_wall = time.perf_counter()
-    run_start_cpu = time.process_time()
     gathered: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ProcessPoolExecutor(
+        max_workers=workers,
+        initializer=_initialize_condition_worker,
+        initargs=(blocks, base_counts, base_first, base_labels, candidates, eligible, dry_run),
+    ) as pool:
         futures = [
-            pool.submit(
-                _run_one_condition, condition, blocks, base_counts, base_first,
-                candidates, eligible, dry_run
-            )
+            pool.submit(_process_condition, condition)
             for condition in conditions
         ]
         for future in as_completed(futures):
             gathered.append(future.result())
     run_wall_seconds = time.perf_counter() - run_start_wall
-    run_cpu_seconds = time.process_time() - run_start_cpu
 
     per_run = [row for rows, _summary in gathered for row in rows]
     summaries = [summary for _rows, summary in gathered]
@@ -499,9 +686,18 @@ def run_dry_or_registered(
     _write_csv(output_root / f"{mode}_per_run.csv", PER_RUN_FIELDS, per_run)
     summary_fields = tuple(summaries[0].keys()) if summaries else ()
     _write_csv(output_root / f"{mode}_summary.csv", summary_fields, summaries)
+    comparison_rows: list[dict[str, Any]] = []
+    if dry_run:
+        comparison_rows = compare_dry_run_to_reference(per_run)
+        _write_csv(
+            output_root / "dry_run_comparison.csv",
+            tuple(comparison_rows[0].keys()) if comparison_rows else (),
+            comparison_rows,
+        )
 
     total_runs = len(per_run)
-    projected_cpu_hours = run_cpu_seconds * (RUNS_PER_CONDITION / DRY_RUNS_PER_CONDITION) / 3600.0 if dry_run else run_cpu_seconds / 3600.0
+    condition_cpu_seconds = sum(float(summary["condition_wall_seconds"]) for summary in summaries)
+    projected_cpu_hours = condition_cpu_seconds * (RUNS_PER_CONDITION / DRY_RUNS_PER_CONDITION) / 3600.0 if dry_run else condition_cpu_seconds / 3600.0
     projected_wall_hours = run_wall_seconds * (RUNS_PER_CONDITION / DRY_RUNS_PER_CONDITION) / 3600.0 if dry_run else run_wall_seconds / 3600.0
     meta = {
         "mode": mode,
@@ -512,8 +708,13 @@ def run_dry_or_registered(
         "data_prep_seconds": prep_seconds,
         "vector_equivalence_runs": len(equivalence_rows),
         "vector_equivalence_seconds": equivalence_seconds,
+        "population_cache_equivalence_runs": len(cache_equivalence_rows),
+        "population_cache_equivalence_failures": sum(row["status"] != "PASS" for row in cache_equivalence_rows),
+        "dry_run_decision_mismatch_rows": (
+            comparison_rows[-1]["decision_mismatch_rows"] if comparison_rows else None
+        ),
         "condition_execution_wall_seconds": run_wall_seconds,
-        "condition_execution_process_cpu_seconds": run_cpu_seconds,
+        "condition_execution_process_cpu_seconds": condition_cpu_seconds,
         "full_registered_runs": len(conditions) * RUNS_PER_CONDITION,
         "projected_full_cpu_hours": projected_cpu_hours,
         "projected_full_wall_hours": projected_wall_hours,

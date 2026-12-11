@@ -1,0 +1,120 @@
+=== N1_n64000; seed=30900320; single-threaded ===
+         10137296 function calls in 4.784 seconds
+
+   Ordered by: cumulative time
+   List reduced from 48 to 20 due to restriction <20>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.052    0.052    4.791    4.791 profile_m7_step3a.py:48(one_run)
+        1    0.647    0.647    2.774    2.774 m7_numpy_flat.py:94(mine)
+        1    1.891    1.891    1.921    1.921 m7_evaluator.py:42(evaluate_population_arrays)
+ 10054329    1.218    0.000    1.218    0.000 m7_numpy_flat.py:121(<genexpr>)
+     2523    0.849    0.000    0.849    0.000 m7_numpy_flat.py:52(_masks)
+     2523    0.013    0.000    0.043    0.000 m7_acceptance.py:49(acceptance_test)
+        1    0.000    0.000    0.040    0.040 m7_calibration.py:157(_population_for_run)
+        1    0.001    0.001    0.040    0.040 m7_generators.py:29(order_null)
+        1    0.036    0.036    0.039    0.039 m7_generators.py:19(randomized_first_priorities)
+    10093    0.005    0.000    0.035    0.000 numeric.py:450(count_nonzero)
+    10093    0.030    0.000    0.030    0.000 {built-in method numpy._core._multiarray_umath.count_nonzero}
+     1496    0.023    0.000    0.025    0.000 m7_acceptance.py:24(log_binomial_cdf)
+        1    0.003    0.003    0.003    0.003 numeric.py:290(full)
+        1    0.000    0.000    0.003    0.003 m7_numpy_flat.py:29(__init__)
+        1    0.001    0.001    0.003    0.003 m7_grammar.py:62(generate_candidates)
+     6583    0.002    0.000    0.002    0.000 {method 'index' of 'tuple' objects}
+      174    0.002    0.000    0.002    0.000 numeric.py:64(zeros_like)
+     2523    0.002    0.000    0.002    0.000 <string>:2(__init__)
+      317    0.001    0.000    0.002    0.000 {built-in method builtins.sum}
+    10093    0.002    0.000    0.002    0.000 numeric.py:446(_count_nonzero_dispatcher)
+
+
+
+=== N2_n64000; seed=30900360; single-threaded ===
+         9846570 function calls in 5.350 seconds
+
+   Ordered by: cumulative time
+   List reduced from 50 to 20 due to restriction <20>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.062    0.062    5.358    5.358 profile_m7_step3a.py:48(one_run)
+        1    0.708    0.708    3.050    3.050 m7_numpy_flat.py:94(mine)
+        1    2.075    2.075    2.119    2.119 m7_evaluator.py:42(evaluate_population_arrays)
+  9763854    1.302    0.000    1.302    0.000 m7_numpy_flat.py:121(<genexpr>)
+     2523    0.969    0.000    0.970    0.000 m7_numpy_flat.py:52(_masks)
+        1    0.000    0.000    0.122    0.122 m7_calibration.py:157(_population_for_run)
+        1    0.088    0.088    0.122    0.122 m7_generators.py:34(count_permutation_null)
+     2523    0.014    0.000    0.052    0.000 m7_acceptance.py:49(acceptance_test)
+    10093    0.006    0.000    0.046    0.000 numeric.py:450(count_nonzero)
+    10093    0.039    0.000    0.039    0.000 {built-in method numpy._core._multiarray_umath.count_nonzero}
+        1    0.030    0.030    0.034    0.034 m7_generators.py:19(randomized_first_priorities)
+     1479    0.030    0.000    0.032    0.000 m7_acceptance.py:24(log_binomial_cdf)
+        1    0.000    0.000    0.005    0.005 m7_numpy_flat.py:29(__init__)
+        1    0.002    0.002    0.005    0.005 m7_grammar.py:62(generate_candidates)
+      174    0.004    0.000    0.004    0.000 numeric.py:64(zeros_like)
+        1    0.004    0.004    0.004    0.004 numeric.py:290(full)
+     6583    0.003    0.000    0.003    0.000 {method 'index' of 'tuple' objects}
+      300    0.001    0.000    0.003    0.000 {built-in method builtins.sum}
+     2523    0.002    0.000    0.002    0.000 <string>:2(__init__)
+    10093    0.002    0.000    0.002    0.000 numeric.py:446(_count_nonzero_dispatcher)
+
+
+
+=== D_equality_20e_n64000; seed=30900480; single-threaded ===
+         10913467 function calls in 5.519 seconds
+
+   Ordered by: cumulative time
+   List reduced from 69 to 20 due to restriction <20>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.075    0.075    5.552    5.552 profile_m7_step3a.py:48(one_run)
+        1    0.782    0.782    3.235    3.235 m7_numpy_flat.py:94(mine)
+        1    2.044    2.044    2.083    2.083 m7_evaluator.py:42(evaluate_population_arrays)
+ 10696518    1.442    0.000    1.442    0.000 m7_numpy_flat.py:121(<genexpr>)
+     2525    0.945    0.000    0.947    0.000 m7_numpy_flat.py:52(_masks)
+        1    0.001    0.001    0.156    0.156 m7_calibration.py:157(_population_for_run)
+        1    0.008    0.008    0.146    0.146 m7_generators.py:103(decoy_changed_features)
+     6699    0.047    0.000    0.102    0.000 m7_encoder.py:37(encode_sample)
+     2233    0.009    0.000    0.093    0.000 m7_generators.py:49(edit_block_for_violation)
+    52695    0.031    0.000    0.051    0.000 m7_encoder.py:50(<genexpr>)
+     2523    0.014    0.000    0.050    0.000 m7_acceptance.py:49(acceptance_test)
+    10096    0.006    0.000    0.042    0.000 numeric.py:450(count_nonzero)
+    10096    0.035    0.000    0.035    0.000 {built-in method numpy._core._multiarray_umath.count_nonzero}
+     1533    0.028    0.000    0.031    0.000 m7_acceptance.py:24(log_binomial_cdf)
+        2    0.007    0.003    0.007    0.003 {method 'copy' of 'numpy.ndarray' objects}
+     2582    0.002    0.000    0.006    0.000 {built-in method builtins.max}
+      174    0.004    0.000    0.004    0.000 numeric.py:64(zeros_like)
+     8932    0.004    0.000    0.004    0.000 m7_generators.py:63(<genexpr>)
+     4466    0.003    0.000    0.004    0.000 m7_grammar.py:20(informative)
+        1    0.000    0.000    0.004    0.004 m7_numpy_flat.py:29(__init__)
+
+
+
+=== N3_n64000; seed=30901000; single-threaded ===
+         10909346 function calls in 5.186 seconds
+
+   Ordered by: cumulative time
+   List reduced from 43 to 20 due to restriction <20>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.068    0.068    5.193    5.193 profile_m7_step3a.py:48(one_run)
+        1    0.719    0.719    3.022    3.022 m7_numpy_flat.py:94(mine)
+        1    2.062    2.062    2.099    2.099 m7_evaluator.py:42(evaluate_population_arrays)
+ 10825620    1.305    0.000    1.305    0.000 m7_numpy_flat.py:121(<genexpr>)
+     2523    0.928    0.000    0.929    0.000 m7_numpy_flat.py:52(_masks)
+     2523    0.009    0.000    0.051    0.000 m7_acceptance.py:49(acceptance_test)
+    10093    0.006    0.000    0.041    0.000 numeric.py:450(count_nonzero)
+     1535    0.033    0.000    0.036    0.000 m7_acceptance.py:24(log_binomial_cdf)
+    10093    0.035    0.000    0.035    0.000 {built-in method numpy._core._multiarray_umath.count_nonzero}
+        1    0.000    0.000    0.004    0.004 m7_numpy_flat.py:29(__init__)
+        1    0.001    0.001    0.004    0.004 m7_grammar.py:62(generate_candidates)
+      174    0.003    0.000    0.003    0.000 numeric.py:64(zeros_like)
+      356    0.001    0.000    0.003    0.000 {built-in method builtins.sum}
+     6583    0.003    0.000    0.003    0.000 {method 'index' of 'tuple' objects}
+     2523    0.002    0.000    0.002    0.000 <string>:2(__init__)
+        1    0.000    0.000    0.002    0.002 m7_grammar.py:80(<dictcomp>)
+    10093    0.002    0.000    0.002    0.000 numeric.py:446(_count_nonzero_dispatcher)
+      351    0.001    0.000    0.001    0.000 m7_acceptance.py:37(<listcomp>)
+     7569    0.001    0.000    0.001    0.000 {method 'append' of 'list' objects}
+     3225    0.001    0.000    0.001    0.000 {built-in method math.log}
+
+
+

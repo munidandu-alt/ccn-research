@@ -16,6 +16,7 @@ from experiments.m7_conditions import build_conditions, write_condition_table
 from experiments.m7_data import SourceBlock
 from experiments.m7_encoder import encode_sample
 from experiments.m7_flat import FlatNSeq
+from experiments.m7_fast_flat import FastFlat
 from experiments.m7_evaluator import CandidateTruth, evaluate_population, evaluate_population_arrays
 from experiments.m7_generators import (
     count_permutation_null,
@@ -137,12 +138,55 @@ def test_vectorized_flat_matches_sequence_flat_on_random_fixtures_including_proo
         vector_result = NumpyFlat(candidates, epsilon, delta).mine(
             counts, first, np.arange(len(encoded), dtype=np.int64)
         )
-        for sequence, vector in zip(sequence_result.records, vector_result.records, strict=True):
+        fast_result = FastFlat(candidates, epsilon, delta).mine(counts, first)
+        for sequence, vector, fast in zip(
+            sequence_result.records, vector_result.records, fast_result.records, strict=True
+        ):
             sequence_refs = sequence.proof.informative_block_refs if sequence.proof else None
             vector_refs = vector.proof.informative_block_refs if vector.proof else None
             assert (sequence.status, sequence.n_L, sequence.v_L, sequence_refs) == (
                 vector.status, vector.n_L, vector.v_L, vector_refs
             ), (seed, sequence.candidate.candidate_id)
+            assert (sequence.status, sequence.n_L, sequence.v_L) == (
+                fast.status, fast.n_L, fast.v_L
+            ), (seed, sequence.candidate.candidate_id)
+
+
+def test_fast_flat_population_label_cache_matches_full_recomputation_on_fixture():
+    candidates = generate_candidates()
+    fast = FastFlat(candidates)
+    sources = (
+        SourceBlock("a", ("E1", "E2", "E3"), "calibration"),
+        SourceBlock("b", ("E1", "E2"), "calibration"),
+        SourceBlock("c", ("E2", "E4"), "calibration"),
+        SourceBlock("d", ("E1", "E1", "E2"), "calibration"),
+        SourceBlock("e", ("E5",), "calibration"),
+    )
+    blocks = encode_sample(sources)
+    counts, first = NumpyFlat.arrays_from_encoded(blocks)
+    base = fast.label_population(counts, first)
+    assert base == evaluate_population_arrays(candidates, counts, first)
+
+    n1_counts, n1_first = order_null(counts, np.random.default_rng(311))
+    n1_cached = fast.relabel_precedence(base, n1_counts, n1_first)
+    assert n1_cached == evaluate_population_arrays(candidates, n1_counts, n1_first)
+
+    n2_counts, n2_first = count_permutation_null(counts, np.random.default_rng(312))
+    n2_cached = fast.label_population(n2_counts, n2_first)
+    assert n2_cached == evaluate_population_arrays(candidates, n2_counts, n2_first)
+
+    target = _candidate("EQ:E1=E2")
+    changed_counts, changed_first, changed = decoy_changed_features(
+        sources, target, 20, 100, np.random.default_rng(313), counts, first,
+    )
+    d_counts, d_first = counts.copy(), first.copy()
+    d_counts[list(changed)] = changed_counts
+    d_first[list(changed)] = changed_first
+    d_cached = fast.update_population_labels(
+        base, counts[list(changed)], first[list(changed)], changed_counts, changed_first
+    )
+    assert d_cached == evaluate_population_arrays(candidates, d_counts, d_first)
+    assert base == evaluate_population_arrays(candidates, counts, first)  # N3 cache is unchanged.
 
 
 def test_vectorized_evaluator_matches_full_rescan_on_fixture():
