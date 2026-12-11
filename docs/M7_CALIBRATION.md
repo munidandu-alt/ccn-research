@@ -165,4 +165,8 @@ Counts are decision totals over each condition’s 2,000 runs, split by A3’s r
 
 ## Interpretation and scope
 
-The null and decoy conditions did not produce a false acceptance under this registered run, and all gated C2 conditions pass the registered bound. These nulls do not test temporal drift; that is the separate C1 holdout-transfer test. No holdout was opened and no Step 4 tissue, comparator or benchmark run was started by this calibration step.
+The null and decoy conditions did not produce a false acceptance under this registered run, and all gated C2 conditions pass the registered bound. With `delta = 0.01/2,523`, the largest acceptable violation rates are 0.015% at 20,000 informative blocks, 0.048% at 64,000 and 0.058% at 100,000. The registered decoys add violations at `rho >= 2 epsilon = 0.2%`, about four times the boundary at 64,000 informative blocks (and farther above it at smaller sample sizes). C2 therefore confirms the implementation and analytic bound, not behaviour near the boundary.
+
+Across the archived conditions, approximately 85% of accepted-candidate decisions are marginal-implied under A3.
+
+These nulls do not test temporal drift; that is the separate C1 holdout-transfer test. No holdout was opened and no Step 4 tissue, comparator or benchmark run was started by this calibration step.
