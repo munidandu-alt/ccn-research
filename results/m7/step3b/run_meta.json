@@ -1,0 +1,40 @@
+{
+  "end_time_utc": "2026-12-11T07:31:10Z",
+  "error": null,
+  "harness_meta": {
+    "condition_count": 36,
+    "condition_execution_process_cpu_seconds": 86655.25879500003,
+    "condition_execution_wall_seconds": 11915.433840800019,
+    "data_prep_seconds": 7.405857700010529,
+    "dry_run_decision_mismatch_rows": null,
+    "full_registered_runs": 72000,
+    "mode": "registered",
+    "population_cache_equivalence_failures": 0,
+    "population_cache_equivalence_runs": 0,
+    "projected_full_cpu_hours": 24.070905220833342,
+    "projected_full_wall_hours": 3.309842733555561,
+    "registered_seed_range": [
+      30100000,
+      30171999
+    ],
+    "requested_runs_per_condition": 2000,
+    "run_seed_range": [
+      30100000,
+      30171999
+    ],
+    "total_run_rows": 72000,
+    "vector_equivalence_runs": 160,
+    "vector_equivalence_seconds": 1271.411482400028,
+    "workers": 8
+  },
+  "python_process_cpu_seconds": 87467.078125,
+  "registered_conditions": 36,
+  "registered_seed_end": 30171999,
+  "registered_seed_start": 30100000,
+  "runs_per_condition": 2000,
+  "source_commit": "0592b93999778439984b953a8c6cd64f7627de04",
+  "start_time_utc": "2026-12-11T03:51:11Z",
+  "status": "COMPLETE",
+  "wall_seconds": 13199.000538699998,
+  "workers": 8
+}
