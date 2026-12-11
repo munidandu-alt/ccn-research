@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Sequence
 
 from experiments.m7_acceptance import acceptance_test
@@ -48,10 +49,17 @@ class MiningResult:
 class FlatNSeq:
     """One-pass indexed counts followed by fixed-n decisions and accepted proofs."""
 
-    def __init__(self, candidates: Sequence[Candidate] | None = None):
+    def __init__(
+        self,
+        candidates: Sequence[Candidate] | None = None,
+        epsilon: float | Fraction = EPSILON,
+        delta: float | Fraction = DELTA,
+    ):
         self.candidates = tuple(candidates) if candidates is not None else generate_candidates()
         if len(self.candidates) != CANDIDATE_COUNT:
             raise ValueError(f"Expected {CANDIDATE_COUNT} candidates; received {len(self.candidates)}")
+        self.epsilon = epsilon
+        self.delta = delta
         self.event_index: dict[str, list[int]] = {}
         for index, candidate in enumerate(self.candidates):
             for event_id in candidate.index_events:
@@ -82,7 +90,7 @@ class FlatNSeq:
         for index, candidate in enumerate(self.candidates):
             bound_computations += 1
             n_L, v_L = n_counts[index], v_counts[index]
-            decision = acceptance_test(n_L, v_L, EPSILON, DELTA)
+            decision = acceptance_test(n_L, v_L, self.epsilon, self.delta)
             status = "ACCEPTED" if decision.accepted else "REJECTED" if n_L > 0 else "PENDING"
             if status == "ACCEPTED":
                 accepted_indices.append(index)

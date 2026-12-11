@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import csv
+import ast
 import gzip
 import hashlib
 import io
+import inspect
 import json
 import math
 import random
@@ -306,3 +308,87 @@ def test_toy_split_positions_and_same_line_tie_break():
     assert [_window_for_position(i, 1, 3) for i in range(4)] == [
         "train", "calibration", "calibration", "holdout"
     ]
+
+
+def test_acceptance_exact_fraction_sweep_n_zero_through_sixty():
+    epsilons = (Fraction(1, 4), Fraction(1, 10), Fraction(1, 50))
+    deltas = (Fraction(1, 3), Fraction(1, 100), Fraction(1, 1000))
+    for epsilon in epsilons:
+        for n in range(61):
+            pmf = [
+                Fraction(math.comb(n, k)) * epsilon**k * (1 - epsilon) ** (n - k)
+                for k in range(n + 1)
+            ]
+            cumulative = Fraction(0, 1)
+            exact_decisions = []
+            for probability in pmf:
+                cumulative += probability
+                exact_decisions.append(cumulative)
+            for delta in deltas:
+                for v, exact_probability in enumerate(exact_decisions):
+                    expected = exact_probability <= delta
+                    actual = acceptance_test(n, v, epsilon, delta).accepted
+                    assert actual is expected, (n, v, epsilon, delta, exact_probability)
+
+
+def test_flat_n_seq_accepts_custom_thresholds_and_production_scripts_use_defaults():
+    signature = inspect.signature(FlatNSeq)
+    assert signature.parameters["epsilon"].default == EPSILON
+    assert signature.parameters["delta"].default == DELTA
+    custom = FlatNSeq(epsilon=Fraction(1, 4), delta=Fraction(1, 3))
+    assert custom.epsilon == Fraction(1, 4)
+    assert custom.delta == Fraction(1, 3)
+
+    from experiments import m7_smoke
+
+    production_scripts = (Path(m7_smoke.__file__),)
+    for script_path in production_scripts:
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "FlatNSeq"
+        ]
+        assert calls, script_path
+        assert all(not call.args and not call.keywords for call in calls), script_path
+
+
+def test_flat_seq_naive_crosscheck_with_custom_threshold_and_acceptances():
+    candidates = generate_candidates()
+    epsilon, delta = Fraction(1, 5), Fraction(1, 20)
+    observed_statuses: set[str] = set()
+    for seed, size in ((71, 200), (83, 300), (97, 400), (109, 500)):
+        rng = random.Random(seed)
+        source: list[SourceBlock] = []
+        for index in range(size):
+            events: list[str] = []
+            if rng.random() < 0.45:
+                events.extend(("E1", "E2"))  # a correlated pair with a known invariant
+            if rng.random() < 0.32:
+                events.append("E3")
+            if rng.random() < 0.22:
+                events.append("E4")
+            if rng.random() < 0.15:
+                events.append("E5")
+            rng.shuffle(events)
+            source.append(SourceBlock(f"blk_{seed}_{index}", tuple(events), "train"))
+
+        encoded = encode_sample(source)
+        result = FlatNSeq(candidates, epsilon=epsilon, delta=delta).mine(encoded)
+        actual = {record.candidate.candidate_id: record for record in result.records}
+        for candidate in candidates:
+            informative = [block for block in encoded if candidate.informative(block)]
+            n_L = len(informative)
+            v_L = sum(candidate.violates(block) for block in informative)
+            decision = acceptance_test(n_L, v_L, epsilon, delta)
+            expected_status = "ACCEPTED" if decision.accepted else "REJECTED" if n_L else "PENDING"
+            expected_refs = tuple(block.block_ref for block in informative) if expected_status == "ACCEPTED" else None
+            row = actual[candidate.candidate_id]
+            actual_refs = row.proof.informative_block_refs if row.proof is not None else None
+            assert (row.status, row.n_L, row.v_L, actual_refs) == (
+                expected_status, n_L, v_L, expected_refs
+            ), (seed, candidate.candidate_id)
+            observed_statuses.add(row.status)
+
+    assert observed_statuses == {"ACCEPTED", "REJECTED", "PENDING"}
