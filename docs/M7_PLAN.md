@@ -232,3 +232,8 @@ Assert that the target is FALSE on the decoy population.
 (5) Gate per §5: in every N1, N2 and D condition, the one-sided 95% Clopper-Pearson upper bound on the rate of runs with >=1 accepted FALSE candidate is <= 1%. Also report target acceptance, per-candidate false accepts, and the marginal stratum.
 
 Step 4 graph lock: see [M7_STEP4_GRAPH.md](M7_STEP4_GRAPH.md). The graph and candidate partition W are fixed before Step 4 measurements.
+## Addendum — Gate 1 development-seed hash (2026-12-12)
+
+For the development-seed Gate 1 run (seeds 0–9), the same-seed baseline and candidate have identical non-`BUDGET_EXHAUSTED` predictions (`I1_changed_non_BE=0`). The matched-seed non-BE hash is `fbd9696c06815b2eb3ff75f1ff1e7ac13538046acfb0175e9ef0b9678541c53f`.
+
+The fixed hash already stated in §8, `daced6b1650ab464a5bcffbdee4ebc025d79403f2c976150a07b5fbc4cdf28c9`, belongs to the separate 7,000,000–7,000,099 seed archive. Because the hash includes seed and query IDs, it is not directly comparable to the 0–9 development run. The matched-seed Gate 1 comparison and this clarification are recorded in commit [`ae47f6b`](https://github.com/munidandu-alt/ccn-research/commit/ae47f6b3b494e4b197574c64e6afe65dfc1abe3e) and [M7_STEP4_REPORT.md](M7_STEP4_REPORT.md).
