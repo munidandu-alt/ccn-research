@@ -295,7 +295,7 @@ def test_flat_seq_proof_records_all_informative_block_refs():
 
 def test_flat_miner_does_not_import_truth_evaluator():
     code = (
-        "import sys; import experiments.m7_flat; "
+        "import sys; import experiments.m7_flat; import experiments.m7_numpy_flat; "
         "assert 'experiments.m7_evaluator' not in sys.modules"
     )
     subprocess.run([sys.executable, "-B", "-c", code], check=True)
@@ -339,16 +339,16 @@ def test_flat_n_seq_accepts_custom_thresholds_and_production_scripts_use_default
     assert custom.epsilon == Fraction(1, 4)
     assert custom.delta == Fraction(1, 3)
 
-    from experiments import m7_smoke
+    from experiments import m7_calibration, m7_smoke
 
-    production_scripts = (Path(m7_smoke.__file__),)
+    production_scripts = (Path(m7_smoke.__file__), Path(m7_calibration.__file__))
     for script_path in production_scripts:
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
         calls = [
             node for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "FlatNSeq"
+            and node.func.id in {"FlatNSeq", "NumpyFlat"}
         ]
         assert calls, script_path
         assert all(not call.args and not call.keywords for call in calls), script_path
