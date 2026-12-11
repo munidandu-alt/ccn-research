@@ -115,13 +115,15 @@ def clopper_pearson_upper(false_runs: int, total_runs: int, confidence: float = 
 
 
 def _eligibility_by_family(
-    labels: Any, candidates: tuple[Candidate, ...]
+    labels: Any,
+    candidates: tuple[Candidate, ...],
+    minimum_informative: int = MIN_DECOY_TARGET_INFORMATIVE,
 ) -> dict[str, tuple[int, ...]]:
     eligible: dict[str, list[int]] = {family: [] for family in CONDITION_FAMILIES}
     for index, candidate in enumerate(candidates):
         if (
-            labels.truths[index] == "TRUE"
-            and labels.informative_counts[index] >= MIN_DECOY_TARGET_INFORMATIVE
+            labels[index].truth == "TRUE"
+            and labels[index].informative_count >= minimum_informative
         ):
             eligible[candidate.family].append(index)
     return {family: tuple(indices) for family, indices in eligible.items()}

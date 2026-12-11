@@ -5,12 +5,17 @@ from fractions import Fraction
 
 import numpy as np
 
-from experiments.m7_calibration import clopper_pearson_upper, load_committed_condition_table, _marginal_flag
+from experiments.m7_calibration import (
+    _eligibility_by_family,
+    _marginal_flag,
+    clopper_pearson_upper,
+    load_committed_condition_table,
+)
 from experiments.m7_conditions import build_conditions, write_condition_table
 from experiments.m7_data import SourceBlock
 from experiments.m7_encoder import encode_sample
 from experiments.m7_flat import FlatNSeq
-from experiments.m7_evaluator import evaluate_population, evaluate_population_arrays
+from experiments.m7_evaluator import CandidateTruth, evaluate_population, evaluate_population_arrays
 from experiments.m7_generators import (
     count_permutation_null,
     decoy_changed_features,
@@ -180,3 +185,13 @@ def test_marginal_flags_match_registered_exclusion_and_implication_cases():
     assert _marginal_flag(exclusion, exclusion_marginal)
     assert _marginal_flag(implication, both_present)
     assert not _marginal_flag(implication, one_event_missing)
+
+
+def test_decoy_eligibility_reads_separate_evaluator_records():
+    candidate = _candidate("EQ:E1=E2")
+    labels = (CandidateTruth(candidate.candidate_id, 24_000, 0, "TRUE"),)
+    result = _eligibility_by_family(labels, (candidate,), minimum_informative=20_000)
+    assert result["equality"] == (0,)
+    false_labels = (CandidateTruth(candidate.candidate_id, 24_000, 1_000, "FALSE"),)
+    result = _eligibility_by_family(false_labels, (candidate,), minimum_informative=20_000)
+    assert result["equality"] == ()
