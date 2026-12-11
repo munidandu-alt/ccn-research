@@ -14,20 +14,23 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from experiments.m7_constants import (
+    ALLOWED_EVENT_WINDOWS,
+    BLOCK_ID_PATTERN,
+    DATA_ROOT,
+    DEFAULT_OUTPUT_ROOT,
+    EVENT_IDS,
+    EVENT_ID_PATTERN,
+    EXPECTED_ANOMALY_BLOCKS,
+    EXPECTED_BLOCKS,
+    EXPECTED_NORMAL_BLOCKS,
+    EXPECTED_RAW_LINES,
+    REPO_ROOT,
+    ZENODO_ZIP_MD5,
+)
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-DATA_ROOT = REPO_ROOT / "data" / "hdfs_v1"
-EXTRACTED_ROOT = DATA_ROOT / "extracted"
-DEFAULT_OUTPUT_ROOT = REPO_ROOT / "results" / "m7"
-ZENODO_ZIP_MD5 = "76a24b4d9a6164d543fb275f89773260"
-EXPECTED_LINES = 11_175_629
-EXPECTED_BLOCKS = 575_061
-EXPECTED_NORMAL = 558_223
-EXPECTED_ANOMALY = 16_838
-EXPECTED_EVENTS = [f"E{i}" for i in range(1, 30)]
-EVENT_ID_RE = re.compile(r"E\d+")
-BLOCK_ID_RE = re.compile(r"\bblk_-?\d+\b")
-ALLOWED_EVENT_WINDOWS = frozenset({"train", "calibration"})
+EVENT_ID_RE = re.compile(EVENT_ID_PATTERN)
+BLOCK_ID_RE = re.compile(BLOCK_ID_PATTERN)
 
 
 def sha256_file(path: Path) -> str:
@@ -118,7 +121,7 @@ def event_statistics(
                 "block_frequency": block_frequency[event_id],
                 "occurrence_count": occurrence_count[event_id],
             }
-            for event_id in EXPECTED_EVENTS
+            for event_id in EVENT_IDS
         }
     return result
 
@@ -146,6 +149,10 @@ def _window_for_position(position: int, cut1_position: int, cut2_position: int) 
     if position < cut2_position:
         return "calibration"
     return "holdout"
+
+
+def _ordered_block_ids(first_seen: Mapping[str, int]) -> list[str]:
+    return sorted(first_seen, key=lambda block_id: (first_seen[block_id], block_id))
 
 
 def _parse_raw_log(
@@ -250,7 +257,7 @@ def run_lock(
     line_count, first_seen, last_seen, raw_traces, unmatched_by_block = _parse_raw_log(raw_path, matcher)
 
     all_ids = set(labels) | set(traces) | set(first_seen)
-    ordered_blocks = sorted(first_seen, key=lambda block_id: (first_seen[block_id], block_id))
+    ordered_blocks = _ordered_block_ids(first_seen)
     normal_blocks = [block_id for block_id in ordered_blocks if labels.get(block_id) == "Normal"]
     n_normal = len(normal_blocks)
     if n_normal:
@@ -323,14 +330,14 @@ def run_lock(
 
     label_counts = Counter(labels.values())
     checks = {
-        "raw_line_count": {"observed": line_count, "expected": EXPECTED_LINES, "pass": line_count == EXPECTED_LINES},
+        "raw_line_count": {"observed": line_count, "expected": EXPECTED_RAW_LINES, "pass": line_count == EXPECTED_RAW_LINES},
         "block_id_count": {"observed": len(labels), "expected": EXPECTED_BLOCKS, "pass": len(labels) == EXPECTED_BLOCKS},
         "label_counts": {
             "observed": dict(sorted(label_counts.items())),
-            "expected": {"Anomaly": EXPECTED_ANOMALY, "Normal": EXPECTED_NORMAL},
-            "pass": label_counts == {"Anomaly": EXPECTED_ANOMALY, "Normal": EXPECTED_NORMAL},
+            "expected": {"Anomaly": EXPECTED_ANOMALY_BLOCKS, "Normal": EXPECTED_NORMAL_BLOCKS},
+            "pass": label_counts == {"Anomaly": EXPECTED_ANOMALY_BLOCKS, "Normal": EXPECTED_NORMAL_BLOCKS},
         },
-        "templates": {"observed": event_ids, "expected": EXPECTED_EVENTS, "pass": event_ids == EXPECTED_EVENTS},
+        "templates": {"observed": event_ids, "expected": list(EVENT_IDS), "pass": event_ids == list(EVENT_IDS)},
         "block_id_sets_match": {
             "labels_equals_raw_and_preprocessed": set(labels) == set(first_seen) == set(traces),
             "label_ids": len(labels), "raw_ids": len(first_seen), "preprocessed_ids": len(traces),
