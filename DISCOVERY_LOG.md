@@ -392,4 +392,8 @@ Reserved **30,000,000–30,999,999** for M7 before any M7 dataset-lock run. It w
 | Retraction streams | 30,300,000–30,300,099 |
 | Smokes and timing dry runs only | 30,900,000–30,999,999 |
 
+## M7 z3-check sampling seed (2026-12-12)
+
+Reserved seed 30,400,000 for the preregistered Step 7 z3-check sample selection purpose z3_step7_sample. This seed is distinct from the training, null/decoy, fault, retraction and smoke/timing allocations above. The sample membership is committed in docs/M7_PLAN.md Amendment A6 before any z3-check sample is run. No Z3 sampling run has occurred.
+
 Per-purpose seeds are derived as `SHA-256("m7|<purpose>|<seed>")`, never by integer offsets. The registered range is reserved; no M7 randomness has been run as of this entry.
