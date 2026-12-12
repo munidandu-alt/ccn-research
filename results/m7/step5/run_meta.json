@@ -1,0 +1,34 @@
+{
+  "commit": "bb44f826b1449221e72b7c0d27a0ee7b30b1601b",
+  "cpu_measurement_status": "not_recorded_for_original_run",
+  "native_threadpools": "not recorded for original run",
+  "python_workers_by_comparator": {
+    "Flat-N-par": 16,
+    "Flat-N-seq": 1,
+    "Invariant Miner": 1,
+    "trivial-baselines": 1,
+    "z3-check": 1,
+    "z3-synth": 1
+  },
+  "total_child_cpu_seconds": null,
+  "total_cpu_seconds": null,
+  "total_process_cpu_seconds": null,
+  "holdout_open": false,
+  "loglizer_upstream": "ac67f9727acb660687a77b9c8042553aaa185cd3",
+  "numpy": "2.2.6",
+  "python": "3.11.9",
+  "seed_purpose": "smokes_and_timing_only",
+  "seeds": [
+    30900000,
+    30900001,
+    30900002
+  ],
+  "sizes": [
+    4000,
+    16000,
+    64000
+  ],
+  "total_wall_seconds": 12726.760324699979,
+  "workers": 16,
+  "z3": "5.4.0"
+}

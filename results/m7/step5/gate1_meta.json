@@ -1,0 +1,12 @@
+{
+  "seed_range": "0-9",
+  "cases": 1980,
+  "queries": 126720,
+  "wall_seconds": 116.7,
+  "budget_exhausted": 34,
+  "baseline_budget_exhausted": 34,
+  "baseline_share_percent": 0.02683080808080808,
+  "holdout_open": false,
+  "output": "gate1_dev.jsonl.gz",
+  "source_commit": "bb44f826b1449221e72b7c0d27a0ee7b30b1601b"
+}
