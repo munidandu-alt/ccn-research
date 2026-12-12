@@ -237,3 +237,7 @@ Step 4 graph lock: see [M7_STEP4_GRAPH.md](M7_STEP4_GRAPH.md). The graph and can
 For the development-seed Gate 1 run (seeds 0–9), the same-seed baseline and candidate have identical non-`BUDGET_EXHAUSTED` predictions (`I1_changed_non_BE=0`). The matched-seed non-BE hash is `fbd9696c06815b2eb3ff75f1ff1e7ac13538046acfb0175e9ef0b9678541c53f`.
 
 The fixed hash already stated in §8, `daced6b1650ab464a5bcffbdee4ebc025d79403f2c976150a07b5fbc4cdf28c9`, belongs to the separate 7,000,000–7,000,099 seed archive. Because the hash includes seed and query IDs, it is not directly comparable to the 0–9 development run. The matched-seed Gate 1 comparison and this clarification are recorded in commit [`ae47f6b`](https://github.com/munidandu-alt/ccn-research/commit/ae47f6b3b494e4b197574c64e6afe65dfc1abe3e) and [M7_STEP4_REPORT.md](M7_STEP4_REPORT.md).
+
+## Amendment A4 (2026-12-11, pre-result comparator-smoke stop rule)
+
+The current Step 5 comparator smoke for the 4,000-block training sample has a hard stop at 240 CPU minutes. If it has not completed by then, stop the process and record the run as "did not complete within 240 CPU minutes" (timeout, not failure). This cap applies before inspecting the comparator result; no accuracy or decision outcome may be inferred from a timed-out run. The holdout remains sealed.
