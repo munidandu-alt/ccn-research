@@ -16,6 +16,7 @@ class Row:
     status: str
     n_L: int
     v_L: int
+    timed_out: bool = False
 
 @dataclass(frozen=True)
 class Result:
@@ -23,6 +24,8 @@ class Result:
     rows: tuple[Row, ...]
     operations: int
     timeouts: int = 0
+    attempted: int = 0
+    interrupted: bool = False
     @property
     def accepted(self):
         return sum(r.status == "ACCEPTED" for r in self.rows)
@@ -52,25 +55,32 @@ def flat_n_par(sample, workers=16):
     ops=int(np.count_nonzero(counts))+sum(n for n,v in pairs)+workers*len(candidates)
     return Result("Flat-N-par",_rows(candidates,pairs),ops)
 
-def z3_check(sample):
+def z3_check(sample, timeout_ms=10_000, continue_check=None):
+    if not isinstance(timeout_ms, int) or timeout_ms < 1:
+        raise ValueError("timeout_ms must be a positive integer")
     candidates=generate_candidates()
     if len(candidates)!=CANDIDATE_COUNT: raise AssertionError("grammar size changed")
     z3.set_param(memory_max_size=2048)
-    out=[]; timeouts=0; ops=0
+    out=[]; timeouts=0; ops=0; attempted=0; interrupted=False
     for i,c in enumerate(candidates):
+        if continue_check is not None and not continue_check():
+            out.extend(Row(candidate.candidate_id,"PENDING",0,0) for candidate in candidates[i:])
+            interrupted=True
+            break
+        attempted+=1
         info=[bool(c.informative(b)) for b in sample]
         bad=[x and bool(c.violates(b)) for b,x in zip(sample,info,strict=True)]
         nv,vv=z3.Int(f"m7_n_{i}"),z3.Int(f"m7_v_{i}")
-        solver=z3.Solver(); solver.set(timeout=10000,random_seed=0)
+        solver=z3.Solver(); solver.set(timeout=timeout_ms,random_seed=0)
         solver.add(nv==z3.Sum([z3.If(z3.BoolVal(x),1,0) for x in info]))
         solver.add(vv==z3.Sum([z3.If(z3.BoolVal(x),1,0) for x in bad]))
         check=solver.check(); ops+=2*len(sample)+1
         if check!=z3.sat:
-            out.append(Row(c.candidate_id,"PENDING",0,0)); timeouts+=1; continue
+            out.append(Row(c.candidate_id,"PENDING",0,0,True)); timeouts+=1; continue
         model=solver.model(); n=model.eval(nv).as_long(); v=model.eval(vv).as_long()
         d=acceptance_test(n,v); status="ACCEPTED" if d.accepted else "REJECTED" if n else "PENDING"
         out.append(Row(c.candidate_id,status,n,v)); del model,solver
-    return Result("z3-check",tuple(out),ops,timeouts)
+    return Result("z3-check",tuple(out),ops,timeouts,attempted,interrupted)
 
 def z3_synth(sample):
     counts,_=NumpyFlat.arrays_from_encoded(sample); z3.set_param(memory_max_size=2048)
