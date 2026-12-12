@@ -189,9 +189,13 @@ def _write_gzip_csv(path: Path, rows: list[dict], columns: tuple[str, ...]):
             text.detach()
 
 
-def run_z3_sample(output_dir: Path = OUTPUT_DIR) -> dict:
+def run_z3_sample(
+    output_dir: Path = OUTPUT_DIR, *, prior_z3_cpu_seconds: float = 0.0
+) -> dict:
     if os.environ.get("M7_OPEN_HOLDOUT") is not None:
         raise RuntimeError("M7_OPEN_HOLDOUT must remain unset")
+    if prior_z3_cpu_seconds < 0 or prior_z3_cpu_seconds >= Z3_CPU_CAP_SECONDS:
+        raise ValueError("prior Z3 CPU time must be within the remaining 24-hour cap")
     selected = select_z3_instances()
     if len(selected) != 14:
         raise AssertionError(f"A6 sample must contain 14 instances, got {len(selected)}")
@@ -216,7 +220,7 @@ def run_z3_sample(output_dir: Path = OUTPUT_DIR) -> dict:
     cap_reached = False
 
     with progress_path.open("w", encoding="utf-8", newline="\n") as progress:
-        z3_cpu_seconds_spent = 0.0
+        z3_cpu_seconds_spent = prior_z3_cpu_seconds
         for ordinal, selection in enumerate(selected):
             instance_cpu_start = _cpu_snapshot()
             instance_wall_start = time.perf_counter()
@@ -398,6 +402,8 @@ def run_z3_sample(output_dir: Path = OUTPUT_DIR) -> dict:
         "child_cpu_seconds": max(0.0, cpu_end[1] - cpu_start[1]),
         "total_cpu_seconds": _cpu_total(cpu_end) - _cpu_total(cpu_start),
         "cpu_cap_seconds": Z3_CPU_CAP_SECONDS,
+        "prior_attempt_z3_cpu_seconds": prior_z3_cpu_seconds,
+        "cumulative_z3_cpu_seconds": z3_cpu_seconds_spent,
         "z3_timeout_ms": STEP7_Z3_TIMEOUT_MS,
         "start_time_utc": start_utc,
         "end_time_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -417,10 +423,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--z3-sample", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--prior-z3-cpu-seconds", type=float, default=0.0)
     args = parser.parse_args()
     if not args.z3_sample:
         parser.error("Select --z3-sample")
-    meta = run_z3_sample(args.output_dir)
+    meta = run_z3_sample(
+        args.output_dir, prior_z3_cpu_seconds=args.prior_z3_cpu_seconds
+    )
     print(json.dumps(meta, sort_keys=True, indent=2))
     return 2 if meta["status"] == "CPU_CAP_STOP" else 0
 

@@ -4,6 +4,8 @@ from inspect import signature
 from experiments.experiment_009_m7_step6 import (
     CANDIDATE_COUNT,
     SAMPLE_SIZES,
+    Z3_CPU_CAP_SECONDS,
+    run_z3_sample,
     select_z3_instances,
 )
 from experiments.m7_comparators import z3_check
@@ -30,3 +32,12 @@ def test_z3_timeout_is_configurable_and_cap_can_stop_before_first_candidate():
     assert result.timeouts == 0
     assert len(result.rows) == CANDIDATE_COUNT
     assert all(row.status == "PENDING" and not row.timed_out for row in result.rows)
+
+
+def test_z3_sample_rejects_prior_attempt_time_at_or_above_cumulative_cap(tmp_path):
+    try:
+        run_z3_sample(tmp_path, prior_z3_cpu_seconds=Z3_CPU_CAP_SECONDS)
+    except ValueError as exc:
+        assert "remaining 24-hour cap" in str(exc)
+    else:
+        raise AssertionError("prior CPU time at the cap must be rejected")
