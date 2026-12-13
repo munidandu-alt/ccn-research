@@ -1,7 +1,7 @@
-# M7 gate ablation — post-hoc diagnostic
+# M7 gate ablation — post-hoc analysis
 
 Date: 2026-12-13
-Scope: calibration window only. This note is post-hoc and does not alter the preregistered ablation verdict (**INCONCLUSIVE**).
+Scope: calibration window only. The ablation is post-hoc relative to the main Step 7 verdict, though it had its own preregistration; this attribution diagnostic is also post-hoc. Neither changes the main M7 verdict or the ablation preregistered result (**INCONCLUSIVE**).
 
 The ablation preregistration is commit `1afe9661605faa393d26826b23717f90be116a80`; the registered runner and calibration results are from `87d9963bc058289dc4c782a54e405ac7fbe0d865`. The diagnostic used the five frozen 64,000-block training candidate sets and scored them on 4,062 calibration anomalies and 111,645 calibration normals. It did not score holdout blocks. To select calibration rows, the loader traversed the source event-trace CSV and retained only rows assigned to calibration in the frozen manifest; holdout event features were not retained or scored. For the requested comparison only, it read the already-committed `results/m7/step7/holdout_candidate_soundness.csv.gz`; it did not read holdout event or label data.
 
