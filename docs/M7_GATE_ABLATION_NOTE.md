@@ -48,8 +48,6 @@ The exact-gate calibration diagnostic found 10 invalid candidate-seed rows: the 
 
 The original preregistered Arm 4 (`98% support + gate minimum count`) computes `minimum_n_for_violations(v_L)` using the same ε and δ and the same `acceptance_test` as the exact gate. It is therefore a gate-derived lookup, not an independent fixed evidence floor; its matching decisions must not be interpreted as evidence that a separate simple floor reproduces the gate. The original four-arm results and preregistered INCONCLUSIVE verdict remain archived unchanged.
 
-The original Arm 4 in the ablation implemented by `87d9963` accepted iff support was at least 98% and `n_L >= minimum_n_for_violations(v_L)`. That function searches the same registered binomial acceptance test, so Arm 4 was a gate-derived lookup and was mathematically equivalent to the exact gate; it was not an independent minimum-count comparator. The original four-arm CSVs and preregistered **INCONCLUSIVE** verdict remain unchanged.
-
 A separate post-hoc diagnostic will add one fixed-floor comparator: accept iff `n_L >= 12,433` and empirical support is at least 98%. The count 12,433 is the exact gate's zero-violation minimum, so this comparator is still a gate-informed reference, not an independently selected threshold. It will use the five frozen 64,000-block training candidate sets (seeds 30,000,000–30,000,004) and calibration window only. Report paired replicate metrics and 95% intervals descriptively; do not change any preregistered criterion or verdict. No holdout data, labels or candidate results will be read.
 
 ## Fixed-floor diagnostic outcome (post-hoc; calibration only)
