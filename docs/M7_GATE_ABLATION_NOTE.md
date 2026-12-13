@@ -43,3 +43,9 @@ The exact-gate calibration diagnostic found 10 invalid candidate-seed rows: the 
 - Diagnostic summaries: `posthoc_support_rule_counts.csv`, `posthoc_exact_gate_invalid_calibration.csv`, `posthoc_exact_gate_invalid_holdout_from_committed_file.csv`, and `posthoc_diagnostic.json`.
 - Diagnostic implementation: `experiments/diagnose_m7_gate_ablation.py`.
 - The support-rule attribution pass used the frozen training candidate counts; it did not refit the candidates or change any decision threshold. The registered ablation verdict remains INCONCLUSIVE.
+
+## Arm 4 correction and fixed-floor diagnostic (pre-run, 2026-12-14)
+
+The original preregistered Arm 4 (`98% support + gate minimum count`) computes `minimum_n_for_violations(v_L)` using the same ε and δ and the same `acceptance_test` as the exact gate. It is therefore a gate-derived lookup, not an independent fixed evidence floor; its matching decisions must not be interpreted as evidence that a separate simple floor reproduces the gate. The original four-arm results and preregistered INCONCLUSIVE verdict remain archived unchanged.
+
+A separate post-hoc diagnostic will add one fixed-floor comparator: accept iff `n_L >= 12,433` and empirical support is at least 98%. The count 12,433 is the exact gate's zero-violation minimum, so this comparator is still a gate-informed reference, not an independently selected threshold. It will use the five frozen 64,000-block training candidate sets (seeds 30,000,000–30,000,004) and calibration window only. Report paired replicate metrics and 95% intervals descriptively; do not change any preregistered criterion or verdict. No holdout data, labels or candidate results will be read.
