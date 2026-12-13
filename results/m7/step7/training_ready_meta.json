@@ -1,0 +1,28 @@
+{
+  "candidate_count": 2523,
+  "child_cpu_seconds": 0.0,
+  "flat_par_workers": 16,
+  "full_train_reference_count": 240,
+  "full_train_reference_operations": 286946069,
+  "holdout_environment_variable_set": false,
+  "holdout_open": false,
+  "plan_source_commit": "f238af2846372df7f067e97d9de1b81ec2cd7760",
+  "preregistration_commit": "0667beb1a3590b686735cb6754fddcb17753cbb2",
+  "process_cpu_seconds": 3593.109375,
+  "source_commit": "c03863dc1cf0a8bd4ecc8f9a119f3481650d11fa",
+  "status": "TRAINING_READY",
+  "total_cpu_seconds": 3593.109375,
+  "training_seeds": [
+    30000000,
+    30000001,
+    30000002,
+    30000003,
+    30000004
+  ],
+  "training_sizes": [
+    4000,
+    16000,
+    64000
+  ],
+  "wall_seconds": 3609.477351999958
+}
