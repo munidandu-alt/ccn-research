@@ -1,0 +1,53 @@
+{
+  "attempted_candidate_checks": 35322,
+  "candidate_count_per_instance": 2523,
+  "candidate_wilson_95_accuracy_ci": [
+    0.9998912564099803,
+    0.9999999999999999
+  ],
+  "child_cpu_seconds": 0.0,
+  "cluster_bootstrap_95_accuracy_ci": [
+    1.0,
+    1.0
+  ],
+  "cluster_bootstrap_95_coverage_ci": [
+    1.0,
+    1.0
+  ],
+  "cluster_bootstrap_note": "Resamples whole instances within frame \u00d7 regime. Identity frame has one instance per size, so its stratum-specific uncertainty is not estimable.",
+  "completed_instances": 14,
+  "conditional_accuracy": 1.0,
+  "coverage": 1.0,
+  "cpu_cap_seconds": 86400,
+  "cumulative_z3_cpu_cap_remaining_seconds": 13795.90625,
+  "cumulative_z3_cpu_seconds": 72604.09375,
+  "effective_code_commit": "4ff3e55e5fcd0866fe22a8473d23b9899309b863",
+  "end_time_utc": "2026-12-13T05:15:07Z",
+  "holdout_environment_variable_set": false,
+  "holdout_open": false,
+  "instance_csv_sha256": "bdcc6694e837a11f56d69362bb001211bd6f6457f08a0c0fe2c16a2dd606030c",
+  "instance_exact_match_rate": 1.0,
+  "instance_wilson_95_ci": [
+    0.7846891972623643,
+    1.0
+  ],
+  "launch_head_commit": "4b04b1db9c4cbbc65dfd4d3e259e32862c814947",
+  "mismatch_count": 0,
+  "native_thread_count": "not separately measured",
+  "planned_candidate_checks": 35322,
+  "prior_attempt_z3_cpu_seconds": 13874.578125,
+  "process_cpu_seconds": 58912.9375,
+  "python_worker_count": 1,
+  "resolved_candidate_checks": 35322,
+  "selection_instance_count": 14,
+  "selection_seed": 30400000,
+  "source_commit": "4b04b1db9c4cbbc65dfd4d3e259e32862c814947",
+  "source_commit_note": "The runner recorded launch-time HEAD 4b04b1d. The executing working-tree version already contained the cumulative-cap change subsequently committed as 4ff3e55 while the run was in progress; the executed script matches that commit.",
+  "start_time_utc": "2026-12-12T12:46:29Z",
+  "status": "COMPLETE",
+  "timeout_count": 0,
+  "total_cpu_seconds": 58912.9375,
+  "unattempted_candidate_checks": 0,
+  "wall_seconds": 59318.443735799985,
+  "z3_timeout_ms": 1000
+}

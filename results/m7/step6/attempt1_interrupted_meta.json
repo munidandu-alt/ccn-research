@@ -1,0 +1,10 @@
+{
+  "status": "INTERRUPTED_AFTER_9_OF_14",
+  "interruption_note": "The first attempt did not produce a traceback or solver failure. I sent Ctrl+C to command session 9176 after a separate PowerShell process listing showed no Python process, although the command session was still attached. The session returned exit code 1. This was a manual interruption caused by process-visibility mismatch, not an observed benchmark crash. Nine progress rows (instances 1-9) were preserved; their Z3 CPU sum is 13,874.578125 seconds and is charged to the retry's cumulative 24-hour cap.",
+  "completed_instances": 9,
+  "z3_cpu_seconds": 13874.578125,
+  "instance_process_cpu_seconds": 13918.421875,
+  "instance_child_cpu_seconds": 0.0,
+  "instance_wall_seconds": 14052.122331500053,
+  "timeout_count": 0.0
+}
