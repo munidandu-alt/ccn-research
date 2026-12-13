@@ -1,6 +1,6 @@
 # Cellular Cognitive Network (CCN)
 
-Private research into heterogeneous, typed, locally adaptive cognitive architectures. M0–M5 are complete. M6 is closed at structured-law calibration and availability analysis; the M6 cellular tissue and benchmark were not built.
+Research implementation and reproducibility artifacts for heterogeneous, typed, locally adaptive cognitive architectures. M0–M5 are complete; M6 is closed at structured-law calibration and availability analysis; M7 is complete with a negative result on its main claim: the evaluation did not demonstrate a cellular advantage.
 
 ## Project status
 
@@ -17,7 +17,15 @@ Registered findings and limits:
 
 M6 did **not** establish law discovery. The cellular hypothesis tissue and benchmark Steps 3–5 were not built because associativity is not reliably accepted even at full coverage, commutativity is accepted only at full coverage, and no measured cellular advantage was established. Benchmark seeds 0–9 remain unopened. M6 results are evidence about a fixed candidate grammar and its structured-null checks, not a completed CCN benchmark.
 
+**M7 — HDFS invariant evaluation: complete; the main cellular-advantage claim was not demonstrated.** The evaluation found no demonstrated benefit for cellular execution over the matched flat system. The paper and full results are linked below.
+
 **Perf sprint (merged in PR 2).** Cp's associative completion now uses incremental propagation and stops at the second supported value. On untouched confirmation seeds 7,000,000–7,000,099 (registered before running; 1,267,200 queries), every non-`BUDGET_EXHAUSTED` M5 prediction is hash-identical to the pre-sprint baseline and budget exhaustion falls from 5,009 to 555 queries, each resolved query matching exact Constraint-majority (0 wrong). The earlier held-out seeds 100–119 (847 → 87) were used to reject a heuristic, so they are not a clean confirmation. M5 is not materially cheaper (about 1.04× on accepted queries), because Ev/In evidence accounting dominates. Cellular candidate splitting tied a flat thread pool at 1.00×, so that claim is dropped. See [DISCOVERY_LOG.md](DISCOVERY_LOG.md).
+
+## Paper and M7 results
+
+- Paper (PDF): [paper/Muni_Dandu_2026_EGCRN_HDFS_Evaluation.pdf](paper/Muni_Dandu_2026_EGCRN_HDFS_Evaluation.pdf)
+- Manuscript source: [paper/main.tex](paper/main.tex)
+- M7 results, interpretation, and limitations: [docs/M7_REPORT.md](docs/M7_REPORT.md)
 
 ## Layout
 
