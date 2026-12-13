@@ -48,4 +48,19 @@ The exact-gate calibration diagnostic found 10 invalid candidate-seed rows: the 
 
 The original preregistered Arm 4 (`98% support + gate minimum count`) computes `minimum_n_for_violations(v_L)` using the same ε and δ and the same `acceptance_test` as the exact gate. It is therefore a gate-derived lookup, not an independent fixed evidence floor; its matching decisions must not be interpreted as evidence that a separate simple floor reproduces the gate. The original four-arm results and preregistered INCONCLUSIVE verdict remain archived unchanged.
 
+The original Arm 4 in the ablation implemented by `87d9963` accepted iff support was at least 98% and `n_L >= minimum_n_for_violations(v_L)`. That function searches the same registered binomial acceptance test, so Arm 4 was a gate-derived lookup and was mathematically equivalent to the exact gate; it was not an independent minimum-count comparator. The original four-arm CSVs and preregistered **INCONCLUSIVE** verdict remain unchanged.
+
 A separate post-hoc diagnostic will add one fixed-floor comparator: accept iff `n_L >= 12,433` and empirical support is at least 98%. The count 12,433 is the exact gate's zero-violation minimum, so this comparator is still a gate-informed reference, not an independently selected threshold. It will use the five frozen 64,000-block training candidate sets (seeds 30,000,000–30,000,004) and calibration window only. Report paired replicate metrics and 95% intervals descriptively; do not change any preregistered criterion or verdict. No holdout data, labels or candidate results will be read.
+
+## Fixed-floor diagnostic outcome (post-hoc; calibration only)
+
+The corrected diagnostic used the five frozen 64,000-block training candidate sets and scored calibration records only; `M7_OPEN_HOLDOUT` was unset. No holdout block was selected into the calibration set, scored, or used for decisions. The existing loader did verify whole-file hashes and stream source CSV rows while filtering for calibration records. Thus the registered intention above was met at the analysis level, but the source files were opened and traversed; this diagnostic does not claim the underlying files were never opened. The original preregistered verdict remains **INCONCLUSIVE**.
+
+| Arm | Rules accepted | Rule precision | TP / FP / FN / TN | Anomaly precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| Exact gate reference | 228.6 [227.8, 229.0] | 0.990079 [0.990040, 0.990099] | 2601.4 / 11.0 / 1460.6 / 111634.0 | 0.995789 [0.995787, 0.995790] | 0.640423 [0.640128, 0.640571] | 0.779516 [0.779296, 0.779625] |
+| 98% support + fixed `n >= 12,433` | 291.4 [291.0, 291.8] | 0.823845 [0.822595, 0.825095] | 4062.0 / 1260.2 / 0.0 / 110384.8 | 0.783205 [0.684326, 0.882085] | 1.000000 [1.000000, 1.000000] | 0.873078 [0.808808, 0.937349] |
+
+Brackets are 95% percentile intervals over the five paired replicate IDs, enumerating all `5^5` bootstrap resamples. The fixed-floor arm minus exact-gate paired differences were: rule precision −0.166234 [−0.167504, −0.164964], anomaly precision −0.212584 [−0.311464, −0.113704], recall +0.359577 [+0.359429, +0.359872], and F1 +0.093563 [+0.029183, +0.157943]. It accepted 62.8 [62.2, 63.4] more rules per replicate on average. Its full recall came with lower rule validity and anomaly precision. The fixed threshold was selected from the gate's zero-violation threshold, and the result is post-hoc; it does not establish an independent gate advantage or change the original INCONCLUSIVE verdict.
+
+Artifacts: `replicates.csv`, `summary.csv`, `paired_differences.csv`, and `run_meta.json` in `results/m7/gate_ablation/posthoc_fixed_floor/`; runner: `experiments/diagnose_m7_fixed_floor.py`. The metadata records the frozen training file hash, calibration counts, runtime and `holdout_loaded=false`.

@@ -1,0 +1,29 @@
+{
+  "analysis_label": "post-hoc calibration-only fixed-floor diagnostic",
+  "calibration_anomalies": 4062,
+  "calibration_blocks": 115707,
+  "calibration_normals": 111645,
+  "delta": 3.963535473642489e-06,
+  "end_utc": "2026-12-13T22:34:17.389306+00:00",
+  "epsilon": 0.001,
+  "fixed_floor": 12433,
+  "holdout_environment_variable_set": false,
+  "holdout_loaded": false,
+  "process_cpu_seconds_scoring": 2.546875,
+  "runner_sha256": "9f16181db1fed2f9e5d80d26af02b448efa0bce9dc57b7bf3a06cf3c5d943464",
+  "source_commit": "36b94b8286f070627e086944e9773c9337fc62cc",
+  "start_utc": "2026-12-13T22:34:14.595465+00:00",
+  "status": "COMPLETE",
+  "support_threshold": 0.98,
+  "training_candidate_sha256": "de235f8df11fb595a656bd30f139af046b8ad2d2bb0f39f5f3c354c280e0f79b",
+  "training_candidate_source": "results/m7/step7/training_candidates.csv.gz",
+  "training_seeds": [
+    30000000,
+    30000001,
+    30000002,
+    30000003,
+    30000004
+  ],
+  "training_size": 64000,
+  "wall_seconds_scoring": 2.793840799999998
+}
