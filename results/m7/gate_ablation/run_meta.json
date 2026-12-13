@@ -1,0 +1,52 @@
+{
+  "calibration_anomalies": 4062,
+  "calibration_blocks": 115707,
+  "calibration_normals": 111645,
+  "candidate_count": 2523,
+  "decision": {
+    "best_non_gate_arm_by_mean_f1": "support_98",
+    "paired_differences": {
+      "f1": {
+        "ci95": [
+          -0.1579425871742663,
+          -0.029182676660934548
+        ],
+        "mean": -0.09356263191760042
+      },
+      "precision": {
+        "ci95": [
+          0.11370365331488619,
+          0.3114646197861587
+        ],
+        "mean": 0.21258413655052247
+      },
+      "rule_precision": {
+        "ci95": [
+          0.13068562807870726,
+          0.14233406636012194
+        ],
+        "mean": 0.13668720083517485
+      }
+    },
+    "preregistered_verdict": "INCONCLUSIVE"
+  },
+  "end_utc": "2026-12-13T10:56:17.604706+00:00",
+  "holdout_environment_variable_set": false,
+  "holdout_loaded": false,
+  "preregistration_commit": "1afe9661605faa393d26826b23717f90be116a80",
+  "process_cpu_seconds": 14.484375,
+  "runner_sha256": "749a4f21cdb6252b5d1ea2aa0fddbc8324527267941401c345598bb125b826b0",
+  "source_commit": "87d9963bc058289dc4c782a54e405ac7fbe0d865",
+  "start_utc": "2026-12-13T10:56:02.898159+00:00",
+  "status": "COMPLETE",
+  "training_normal_blocks_per_replicate": 64000,
+  "training_seeds": [
+    30000000,
+    30000001,
+    30000002,
+    30000003,
+    30000004
+  ],
+  "training_size": 64000,
+  "wall_seconds": 14.706547699985094
+}

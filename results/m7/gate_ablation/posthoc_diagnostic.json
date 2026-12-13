@@ -1,0 +1,231 @@
+{
+  "calibration_anomalies": 4062,
+  "calibration_blocks": 115707,
+  "calibration_normals": 111645,
+  "calibration_only_invalid_candidate_ids": [],
+  "calibration_only_scoring": true,
+  "diagnostic_script_sha256": "0dd3275ea103467924a40847a6c54de33aba222ae07cbd1df2f4505c49b478db",
+  "exact_gate_invalid_calibration_rows": [
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E22",
+      "events": "E22,E3",
+      "seed": 30000000,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E22",
+      "events": "E22,E3",
+      "seed": 30000001,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E22",
+      "events": "E22,E3",
+      "seed": 30000002,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E22",
+      "events": "E22,E3",
+      "seed": 30000003,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E22",
+      "events": "E22,E3",
+      "seed": 30000004,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E26",
+      "events": "E26,E3",
+      "seed": 30000000,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E26",
+      "events": "E26,E3",
+      "seed": 30000001,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E26",
+      "events": "E26,E3",
+      "seed": 30000002,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E26",
+      "events": "E26,E3",
+      "seed": 30000003,
+      "violation_rate": 0.5
+    },
+    {
+      "calibration_normal_informative": 8,
+      "calibration_normal_violations": 4,
+      "candidate_id": "PRE:E3->E26",
+      "events": "E26,E3",
+      "seed": 30000004,
+      "violation_rate": 0.5
+    }
+  ],
+  "exact_gate_invalid_holdout_rows_from_committed_file": [
+    {
+      "candidate_id": "PRE:E3->E22",
+      "holdout_n": 8,
+      "holdout_v": 3,
+      "seed": 30000000,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E26",
+      "holdout_n": 8,
+      "holdout_v": 4,
+      "seed": 30000000,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E22",
+      "holdout_n": 8,
+      "holdout_v": 3,
+      "seed": 30000001,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E26",
+      "holdout_n": 8,
+      "holdout_v": 4,
+      "seed": 30000001,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E22",
+      "holdout_n": 8,
+      "holdout_v": 3,
+      "seed": 30000002,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E26",
+      "holdout_n": 8,
+      "holdout_v": 4,
+      "seed": 30000002,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E22",
+      "holdout_n": 8,
+      "holdout_v": 3,
+      "seed": 30000003,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E26",
+      "holdout_n": 8,
+      "holdout_v": 4,
+      "seed": 30000003,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E22",
+      "holdout_n": 8,
+      "holdout_v": 3,
+      "seed": 30000004,
+      "truth_state": "FALSE"
+    },
+    {
+      "candidate_id": "PRE:E3->E26",
+      "holdout_n": 8,
+      "holdout_v": 4,
+      "seed": 30000004,
+      "truth_state": "FALSE"
+    }
+  ],
+  "exact_gate_tallies_match_saved_replicates": true,
+  "holdout_loaded": false,
+  "holdout_only_invalid_candidate_ids": [],
+  "holdout_use": "invalid candidate IDs read only from committed holdout_candidate_soundness.csv.gz",
+  "label": "post-hoc diagnostic",
+  "same_invalid_candidate_ids": [
+    "PRE:E3->E22",
+    "PRE:E3->E26"
+  ],
+  "support_98_rules_flagging_all_anomalies": {
+    "per_seed_count": {
+      "30000000": 0,
+      "30000001": 0,
+      "30000002": 0,
+      "30000003": 0,
+      "30000004": 0
+    },
+    "unique_ids_any_replicate": [],
+    "unique_ids_in_all_five_replicates": []
+  },
+  "top_five_support_98_rules_by_mean_anomalies_flagged": [
+    {
+      "accepted_replicates": 5,
+      "anomalies_flagged_by_seed": "[2339,2339,2339,2339,2339]",
+      "candidate_id": "EQ:E5=E9",
+      "events": "E5,E9",
+      "max_anomalies_flagged": 2339,
+      "mean_anomalies_flagged_over_five_replicates": 2339.0,
+      "normals_flagged_by_seed": "[335,335,335,335,335]"
+    },
+    {
+      "accepted_replicates": 5,
+      "anomalies_flagged_by_seed": "[2334,2334,2334,2334,2334]",
+      "candidate_id": "EQ:E5=E11",
+      "events": "E5,E11",
+      "max_anomalies_flagged": 2334,
+      "mean_anomalies_flagged_over_five_replicates": 2334.0,
+      "normals_flagged_by_seed": "[335,335,335,335,335]"
+    },
+    {
+      "accepted_replicates": 5,
+      "anomalies_flagged_by_seed": "[1909,1909,1909,1909,1909]",
+      "candidate_id": "EXCL:E11,E20",
+      "events": "E11,E20",
+      "max_anomalies_flagged": 1909,
+      "mean_anomalies_flagged_over_five_replicates": 1909.0,
+      "normals_flagged_by_seed": "[0,0,0,0,0]"
+    },
+    {
+      "accepted_replicates": 5,
+      "anomalies_flagged_by_seed": "[1909,1909,1909,1909,1909]",
+      "candidate_id": "EXCL:E20,E21",
+      "events": "E20,E21",
+      "max_anomalies_flagged": 1909,
+      "mean_anomalies_flagged_over_five_replicates": 1909.0,
+      "normals_flagged_by_seed": "[0,0,0,0,0]"
+    },
+    {
+      "accepted_replicates": 5,
+      "anomalies_flagged_by_seed": "[1909,1909,1909,1909,1909]",
+      "candidate_id": "EXCL:E20,E22",
+      "events": "E20,E22",
+      "max_anomalies_flagged": 1909,
+      "mean_anomalies_flagged_over_five_replicates": 1909.0,
+      "normals_flagged_by_seed": "[0,0,0,0,0]"
+    }
+  ],
+  "training_candidate_source": "results/m7/step7/training_candidates.csv.gz, n=64000, seeds 30000000-30000004",
+  "training_label_use": "train labels select normal-only fit rows; calibration labels are used only for scoring"
+}
