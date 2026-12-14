@@ -6,7 +6,7 @@
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs,tabularx,array}
 \usepackage[hidelinks]{hyperref}
-\setlength{\parskip}{1.5pt}
+\setlength{\parskip}{0pt}
 \setlength{\parindent}{1em}
 \setlength{\intextsep}{8pt}
 \renewcommand{\arraystretch}{1.12}
@@ -36,7 +36,7 @@ Small algebraic tables provide a controlled setting in which every proposed law 
 \section{Related work}
 Dynamic invariant detectors such as Daikon infer likely program properties from observed executions \cite{daikon}. Lou et al.\ applied this idea to console logs by mining linear relationships among event counts \cite{lou2010}. Searching many candidate patterns increases the chance of finding apparent regularities by accident, a problem studied by Webb \cite{webb}. The present study fixes the candidate set in advance and divides an error budget across it.
 
-Log analysis studies also evaluate whether a detector can identify anomalous executions \cite{logpai}. DeepLog and LogRobust use sequence representations for that task \cite{deeplog,logrobust}. Here anomaly detection is a secondary outcome. Differences in preprocessing and data splits preclude direct comparisons with published scores.
+Log analysis studies also evaluate whether a detector can identify anomalous executions \cite{logpai}. DeepLog and LogRobust use sequence representations for that task \cite{deeplog,logrobust}. Landauer et al.\ found that simple methods can detect anomalies with high F1 scores on common log datasets, including HDFS \cite{landauer2024}. Here anomaly detection is a secondary outcome. Differences in preprocessing and data splits preclude direct comparisons with published scores.
 
 \section{Method and protocol}
 \subsection{Candidate rules and acceptance criterion}
@@ -118,7 +118,7 @@ LogPAI Invariant Miner & 6,809/2,440/1,176/555,785 & 0.7362\newline [0.7275,0.74
 \end{tabularx}
 \end{table}
 
-A simpler method stored the count vectors seen in normal training and flagged any unfamiliar vector. Its F1 of 0.9759 exceeded the shared rules' 0.9467 on the same holdout.
+A simpler method stored the count vectors seen in normal training and flagged any unfamiliar vector. Its F1 of 0.9759 exceeded the shared rules' 0.9467 on the same holdout. This result is consistent with earlier evidence that event counts alone can reveal many HDFS anomalies \cite{landauer2024}.
 
 
 \subsection{Evidence from controlled algebra experiments}
