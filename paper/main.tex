@@ -100,12 +100,12 @@ Synthetic non-regression (G1) & Pass & Of 1,267,200 queries, 555 exhausted the b
 The 998/1,008 figure counts a rule again each time a training sample selects it. Among 230 distinct accepted IDs, 27 were undefined. Of the remaining 203, 201 passed. Just two precedence rules, \texttt{PRE:E3->E22} and \texttt{PRE:E3->E26}, account for every failure across the five seeds. Both require another event before E3. Each had only eight informative normal blocks. The same two IDs accounted for every invalid outcome in the post-hoc calibration analysis.
 
 \subsection{Block-level anomaly detection}
-Rule precision asks what fraction of evaluable rules held. Anomaly precision asks what fraction of flagged blocks were anomalous. A violation of any accepted rule flagged the block. After confirming identical training decisions, the evaluation script scored the shared rule set once per sample and copied EGCRN's predictions to both flat systems. Their equal counts follow by construction. There was no separate flat holdout inference pass. The five seeds selected 227--229 rules each but produced identical anomaly scores, so the corresponding bootstrap intervals have equal endpoints.
+Rule precision asks what fraction of evaluable rules held. Anomaly precision asks what fraction of flagged blocks were anomalous. A violation of any accepted rule flagged the block. After confirming identical training decisions, the evaluation script scored the shared rule set once per sample and copied EGCRN's predictions to both flat systems. Their equal counts follow by construction. There was no separate flat holdout inference pass.
 
 \begin{table}[!ht]
 \centering\footnotesize
 \setlength{\tabcolsep}{3pt}
-\caption{Secondary anomaly results at 64,000 training blocks. Counts pool five evaluations of the same holdout. The flat row applies to each system separately. Columns list true positives, false positives, false negatives and true negatives, followed by metrics with 95\% intervals.}
+\caption{Secondary anomaly results at 64,000 training blocks. Counts pool five evaluations of the same holdout. The second row gives the per-system results for both flat systems (identical by construction). Across seeds, EGCRN selected 227--229 rules but produced identical scores, so its 95\% replicate intervals and those of both flat systems have zero width. Counts give true positives, false positives, false negatives and true negatives, in that order.}
 \label{tab:anomaly}
 \begin{tabularx}{\linewidth}{@{}P{2.25cm}P{3.65cm}YYY@{}}
 \toprule
@@ -133,7 +133,7 @@ With 56 of 64 pairs observed, the system accepted associativity in 0--1.6\% of g
 In a subsequent comparison, cells and a flat thread pool split the same search into equal pieces. They resolved equal numbers of queries. Total work differed by at most 9 operations and critical-path work by at most 2. All three ratios rounded to \(1.00\times\).
 
 \subsection{Post-hoc comparison of acceptance criteria}
-A separate preregistration after the main study specified four selection rules for comparison on calibration data (Table~\ref{tab:ablation}). The alternative with the highest mean F1 used 98\% empirical support. To count as helpful, the gate had to gain at least 0.05 in rule precision while losing at most 0.01 in F1. The paired differences were \(+0.136687\) [0.130686, 0.142334] for rule precision and \(-0.093563\) [\(-0.157943\), \(-0.029183\)] for F1. The registered verdict was \textbf{inconclusive}. The ungated exact rule accepts a candidate with at least one informative block and zero observed violations. It gave similar mean rule precision, wider variation across seeds, and higher recall and F1 than the gate.
+A separate preregistration after the main study specified four selection rules for comparison on calibration data (Table~\ref{tab:ablation}). The alternative with the highest mean F1 used 98\% empirical support. To count as helpful, the gate had to gain at least 0.05 in rule precision while losing at most 0.01 in F1. The paired differences were \(+0.136687\) [0.130686, 0.142334] for rule precision and \(-0.093563\) [\(-0.157943\), \(-0.029183\)] for F1. The registered verdict was \textbf{inconclusive}. The alternative labeled \emph{Zero observed violations without a minimum count} requires at least one informative block but imposes no further sample size threshold. It gave similar mean rule precision, wider variation across seeds, and higher recall and F1 than the gate.
 
 \begin{table}[!ht]
 \centering\scriptsize
@@ -145,7 +145,7 @@ A separate preregistration after the main study specified four selection rules f
 Selection rule & Rules accepted & Rule precision & Anomaly precision & Recall / F1 \\
 \midrule
 Exact gate & 228.6\newline [227.8,229.0] & 0.990079\newline [0.990040,0.990099] & 0.995789\newline [0.995787,0.995790] & 0.640423\newline [0.640128,0.640571] / \newline 0.779516\newline [0.779296,0.779625] \\
-Ungated exact & 408.2\newline [400.8,414.2] & 0.989684\newline [0.987607,0.991806] & 0.998339\newline [0.998002,0.998602] & 0.683949\newline [0.504185,0.774101] / \newline 0.795469\newline [0.642552,0.872088] \\
+Zero observed violations without a minimum count & 408.2\newline [400.8,414.2] & 0.989684\newline [0.987607,0.991806] & 0.998339\newline [0.998002,0.998602] & 0.683949\newline [0.504185,0.774101] / \newline 0.795469\newline [0.642552,0.872088] \\
 98\% support & 509.6\newline [496.6,517.4] & 0.853392\newline [0.847765,0.859394] & 0.783205\newline [0.684326,0.882085] & 1.000000\newline [1.000000,1.000000] / \newline 0.873078\newline [0.808808,0.937349] \\
 98\% + gate lookup & 228.6\newline [227.8,229.0] & 0.990079\newline [0.990040,0.990099] & 0.995789\newline [0.995787,0.995790] & 0.640423\newline [0.640128,0.640571] / \newline 0.779516\newline [0.779296,0.779625] \\
 98\% + fixed $n\geq12{,}433$\newline (post-hoc) & 291.4\newline [291.0,291.8] & 0.823845\newline [0.822595,0.825095] & 0.783205\newline [0.684326,0.882085] & 1.000000\newline [1.000000,1.000000] / \newline 0.873078\newline [0.808808,0.937349] \\
@@ -180,7 +180,7 @@ For the Hadoop protocol, see the plan (\texttt{f4bd3c5}), dataset lock (\texttt{
 
 The later gate comparison has its own registration (\texttt{1afe966}), run (\texttt{87d9963}) and attribution analysis (\texttt{6a6fd9f}). The correction note (\texttt{36b94b8}) preceded the fixed-floor runner and outputs (\texttt{c916a52}). See \path{experiments/diagnose_m7_fixed_floor.py} and \path{results/m7/gate_ablation/posthoc_fixed_floor/}.
 
-The recorded suite passed 1,484 tests in about 32 seconds. Training took about 60 minutes each in elapsed and process CPU time. Holdout evaluation took about 67 seconds of elapsed time and 66 seconds of process CPU time. With one Python worker, the Z3 sample took about 16.4 hours of elapsed time and 16.3 hours of process CPU time. The environment is in \path{results/m7/environment.txt}. CPU model, RAM, OS build and native thread counts were not consistently recorded.
+The recorded suite passed 1,484 tests in about 32 seconds. Training took about 60 minutes of wall time and about 60 minutes of process CPU time. Holdout evaluation took about 67 seconds of elapsed time and 66 seconds of process CPU time. With one Python worker, the Z3 sample took about 16.4 hours of elapsed time and 16.3 hours of process CPU time. The environment is in \path{results/m7/environment.txt}. CPU model, RAM, OS build and native thread counts were not consistently recorded.
 
 \paragraph{AI-use disclosure.} AI assistants were used under the author's direction. OpenAI Codex assisted with code implementation, experiment execution, artifact auditing, and drafting of this manuscript from the committed reports. Claude, Gemini, and Antigravity assisted with protocol critique, manuscript review, and bibliographic checks. The author designed the research and its preregistered criteria, verified cited references and reported numbers against the committed repository artifacts, and takes full responsibility for all claims in this paper.
 
