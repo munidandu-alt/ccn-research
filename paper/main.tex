@@ -1,87 +1,112 @@
 \documentclass[10pt]{article}
-\usepackage[margin=0.67in]{geometry}
+\usepackage[letterpaper,margin=0.66in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs,tabularx,array}
-\usepackage{enumitem}
 \usepackage[hidelinks]{hyperref}
-\setlength{\parskip}{3pt}
+\setlength{\parskip}{1.5pt}
 \setlength{\parindent}{1em}
-\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
-\setlength{\intextsep}{7pt plus 2pt minus 2pt}
-\renewcommand{\arraystretch}{1.04}
+\setlength{\intextsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 \newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
-\title{Evidence-Gated Cellular Rule Networks: A Preregistered HDFS Evaluation with No Demonstrated Cellular Advantage}
+\linespread{0.965}\raggedbottom
+\setlength{\emergencystretch}{1em}
+\setlength{\textfloatsep}{9pt}
+\title{Do Cooperating Cells Improve Rule Checking?\\Evidence from Algebra and Hadoop Logs}
 \author{Muni Bhupathi Reddy Dandu\\Independent researcher\\\texttt{munibhupathireddydandu@gmail.com}}
 \date{}
 \begin{document}
-\maketitle
+\maketitle\vspace{-1.6em}
 \begin{abstract}
-Evidence-Gated Cellular Rule Networks (EGCRN) combine exact event-count rules, a statistical acceptance gate, and a synchronous cellular runtime. This paper separates two hypotheses: whether the gate controls false rule acceptance and whether cellular execution adds value over an equivalent flat pipeline. We report a preregistered evaluation on HDFS\_v1 with a label-informed, chronological block-start split and a single sealed-holdout read. At 64,000 training blocks, accepted-rule precision was 998/1,008 (99.01\%; 95\% replicate-cluster interval 99.00--99.01\%). Secondary block-level anomaly F1 was 0.9467 and precision was 0.9898. A trivial unseen-vector baseline reached F1 0.9759 on the same view, so the anomaly result is secondary and does not show a better detector. EGCRN and Flat-N-par produced identical candidate decisions and anomaly counts. The negative results are consequential: the cellular advantage criterion was not demonstrated, and at 10\% cell dropout all 229 fault-free acceptances disappeared in each of ten draws, with no new acceptance. The original post-hoc calibration ablation's minimum-count arm was a gate-derived lookup and therefore did not independently test a fixed floor. A separate post-hoc fixed-floor arm accepted 291.4 rules on average with 0.8238 rule precision and 0.8731 anomaly F1 on calibration. The evidence supports a useful rule-checking pipeline, not a cellular advantage or open-ended discovery.
+Can small cooperating programs, or cells, check behavioral rules more accurately, cheaply, or reliably than a flat program using the same evidence? We found no demonstrated cellular advantage. We began with small algebra tables where the correct answers were known, then asked whether rules learned from normal Hadoop server logs still held on later data. Both implementations withheld rules until they met a strict statistical threshold. Their independent training passes agreed on every candidate. At 64,000 training blocks, 998 of 1,008 evaluable rule outcomes held on the HDFS\_v1 holdout (99.01\%, 95\% interval across training replicates 99.00--99.01\%). Yet disabling three of 28 checking cells erased all 229 acceptances in every one of ten trials. The matched cost and fault comparisons remained incomplete. In a secondary anomaly test, the shared rules reached F1 0.9467 and precision 0.9898. Simply flagging unseen event-count vectors reached F1 0.9759 on the same blocks. High rule validity therefore did not translate into a better detector.
 \end{abstract}
 
 \section{Introduction}
-Operational logs contain repeated event patterns, and deviations from stable patterns can indicate software failures. Invariant-mining systems encode such patterns as relations among event counts. A practical verifier must also say when evidence is insufficient. EGCRN adds an explicit evidence gate and distributes a fixed candidate grammar across typed cells. The intended claims are distinct: (i) a fixed statistical rule can control false acceptance under a declared candidate family; and (ii) the cellular organization can improve execution or robustness over a flat implementation of the same rules.
+A server records that it started receiving a block of data. Later it records that the transfer finished. Suppose the log for one block contains two starts and one finish. Is that a failure, an ordinary retry, or a missing log entry? A program can spot the unequal counts immediately. Deciding whether equal counts are a dependable rule takes many examples of normal operation.
 
-The repository's results support the first claim only within registered conditions. The C1 holdout precision is 99.01\%, but the result rests on about two hundred distinct defined rule IDs across five training replicates. Flat-N-par matched EGCRN's candidate states and counts exactly. The registered cellular-advantage claim was not demonstrated. A separate dropout test also found fail-safe but non-graceful behavior. These distinctions matter: a rule may be sound without its implementation architecture being necessary, and an anomaly score is not the same quantity as rule precision.
+We asked whether dividing that work among cooperating cells would improve accuracy, reduce computation, or preserve decisions when some cells failed. In our Evidence-Gated Cellular Rule Network (EGCRN), cells exchange messages and must agree that the evidence is complete before releasing decisions. A conventional flat program checks the same rules directly. Both can abstain. Holding the statistical gate constant lets us ask what the cells contribute.
+
+We started with small algebraic worlds because we could inspect every possible input and know exactly when a proposed law was false. Those tests revealed how easily an almost-correct law could escape detection. We then turned to the Hadoop Distributed File System (HDFS), where the harder question was whether patterns learned from one set of normal blocks would survive a change in workload. We registered that evaluation before opening the holdout.
+
+The distinction between the two questions matters. Many accepted rules survived. The flat programs learned the same rules. In the cellular design, losing one part of the evidence could suppress the entire result.
 
 \section{Related work}
-Log invariant mining derives constraints over event-count vectors; the repository vendors LogPAI/loglizer's InvariantsMiner and cites Lou et al. (2010) \cite{lou2010,logpai}. Dynamic invariant detection and data-mining approaches provide related ways to infer regularities from executions \cite{daikon,webb}. DeepLog and LogRobust are sequence-model approaches to log anomaly detection \cite{deeplog,logrobust}. These works address different tasks and feature pipelines; their published scores are not compared here. The HDFS evaluation uses a chronological block-start split, unlike random splits that can place temporally adjacent records in both partitions.
+Lou et al.\ studied how relationships among log counts can reveal system problems \cite{lou2010,logpai}. Our question also draws on dynamic detection of likely invariants and statistical tests for patterns selected from many candidates \cite{daikon,webb}. Sequence models such as DeepLog and LogRobust address anomaly detection with different representations \cite{deeplog,logrobust}. We do not compare their published scores across different tasks and splits.
 
-The vendored LogPAI Invariant Miner is an implementation comparator, not a replication of the full Lou et al. study. It receives one 29-dimensional event-count vector per block, is fit on normal training blocks, and uses the vendored defaults: 98\% support, an SVD screening tolerance of 0.5, and integer coefficient scales 1, 2, and 3. It estimates an invariant subspace from a covariance matrix, then searches and prunes event-column subsets for integer linear relations. A block is anomalous when a mined relation has a nonzero residual. Differences in preprocessing, feature setup, and search implementation mean its 0.7902 F1 cannot be interpreted as a direct replication gap against Lou et al.; the original benchmark configuration and score are not established by this repository.
+For a direct comparison we used the LogPAI Invariant Miner distributed with the repository. It fits one 29-dimensional count vector per normal training block. It uses singular value decomposition of \(X^\top X\) to screen for possible relations, then searches and prunes subsets of event columns for integer coefficients. We retained 98\% support, screening tolerance 0.5 and coefficient scales 1, 2 and 3. A nonzero integer residual flags a block. Its F1 of 0.7902 describes this implementation and preprocessing. The repository does not establish the full original Lou et al.\ configuration or score.
+
 
 \section{Method and protocol}
-\subsection{System and evidence gate}
-The M2 engine uses synchronous double-buffered ticks, typed packet routes, bounded mailboxes, per-tick operation budgets, and engine-stamped provenance. M3 supplies eight primitives: Encode, Match, Store, Integrate, Compose, Evaluate, Gate, and Regulate. M7's 32-cell network assigns the fixed candidate grammar across cells. The matched flat systems use the same candidate definitions and acceptance logic: Flat-N-seq is sequential and Flat-N-par uses 16 workers. Z3-check is a separate bounded verification sample; z3-synth is a distinct synthesis comparator.
+\subsection{What evidence earns a rule?}
+We collect all log events for one block ID into a trace. For each of 29 event types we keep the count and the position of its first occurrence. We test 2,523 fixed candidates. Equality (406) asks whether two counts match. Exclusion (406) asks whether two events never occur together. Either event makes a block informative for these rules. A block with neither event contributes no evidence.
 
-M7 enumerates 2,523 immutable candidates: 406 equality, 812 implication, 812 precedence, 406 exclusion, and 87 count-bound rules. A candidate's informative blocks determine $n_L$ and its violations determine $v_L$. At the fixed sample end it is accepted iff
+For implication (812), a block containing the trigger must also contain the required event. Precedence (812) additionally requires the first occurrence of the required event to come before the first trigger. Only blocks with the trigger count. In the transfer example, one early start could satisfy precedence for several finishes. The rule cannot pair individual attempts. The remaining 87 rules bound the count of a present event by 1, 2 or 3.
+
+For rule \(L\), let \(n_L\) count informative normal training blocks and \(v_L\) count those that violate the rule. We decide once, at the end of the fixed sample. We accept exactly when
 \[
   \Pr\{\mathrm{Binomial}(n_L,\epsilon)\leq v_L\}\leq\delta,
   \qquad \epsilon=0.001,\quad \alpha=0.01,\quad
   \delta=\alpha/2{,}523.
 \]
-With zero violations the minimum informative count is 12,433; the required count rises with violations. Below the bound the system abstains or rejects rather than issuing a rule. This is a fixed-n decision under a declared grammar and error model, not proof of universal validity.
+If the true violation probability were 0.1\%, how surprising would it be to see so few violations? The gate requires a small lower-tail probability even after dividing the error budget among all candidates. With zero violations, 12,433 informative blocks are necessary. Each additional violation raises that minimum. An unobserved rule stays pending. An observed rule that misses the threshold is rejected for that sample.
 
-\subsection{HDFS split and evaluation}
-The locked HDFS\_v1 archive contains 575,061 block IDs, 558,223 normal and 16,838 anomalous. The dataset has 29 event templates. Blocks are sorted by first-seen line and block ID; normal-block ranks define a label-informed 60/20/20 train/calibration/holdout split. Blocks remain intact in their start window. Thus this is a later-block-start evaluation, not a strict time boundary: 72,239 blocks cross the train/calibration boundary and 67,161 cross the calibration/holdout boundary. The holdout contains 111,645 normal blocks and 1,597 anomalous blocks. Five train samples at 4,000, 16,000, and 64,000 normal blocks use seeds 30,000,000--30,000,004. The holdout was opened once after train outputs were frozen; no holdout data were used to fit candidates.
+\subsection{How we separated the gate from execution}
+The cellular engine delivers typed messages on the next tick, records their origin and limits mailbox size and work per tick. Its eight available primitives encode, match, store, integrate, compose, evaluate, gate and regulate. The HDFS network uses 32 cells. The sequential flat program (Flat-N-seq), the parallel flat program (Flat-N-par, 16 workers) and EGCRN each trained independently on the same samples. We compared each candidate's state, \(n_L\) and \(v_L\), then checked equality of the accepted sets.
 
-For C1, each accepted candidate is evaluated on informative holdout-normal blocks; undefined candidates are counted separately. The primary interval resamples the five training replicates as clusters. A simple exact binomial interval is also shown for context, but it treats candidate outcomes as independent despite shared candidate structure and one fixed holdout. The C2 calibration gate reuses registered null and decoy runs. Z3-check covers 14 fixed instances and 35,322 candidate decisions, with a 1,000 ms per-candidate timeout and a 24 CPU-hour cap; it is a bounded sample, not an equal-cost full-matrix comparison.
+A separate solver check (Z3-check) cross-checked vectorized counts on 14 fixed instances covering 35,322 candidate decisions. For every block, Python computed two flags indicating whether it was informative and whether it violated the rule. Z3 summed these precomputed Booleans, then the runner called the same Python \texttt{acceptance\_test}. This cost 16.314 process CPU-hours. It checked the totals without independently verifying the predicates or the gate formula. We amended the cost plan after the timing study, limiting each solver check to 1,000\,ms and the sample to 24 CPU-hours. No instance timed out (0/14), but the one-sided exact 95\% upper limit is 19.3\% (about 20\%). This sample cannot establish full-matrix reliability or cost. A separate comparator (Z3-synth) searched for integer relations.
+
+\subsection{What the holdout tests}
+The HDFS\_v1 archive contains 575,061 blocks, 558,223 normal and 16,838 anomalous. We sorted blocks by first log line, breaking ties by block ID. Normal-block ranks set the 60/20/20 training, calibration and holdout boundaries using labels from all windows. Each block stayed in its start window even when later lines crossed a boundary. This happened for 72,239 blocks at the first boundary and 67,161 at the second. The split tests later block starts, with some overlap in event time.
+
+At each of 4,000, 16,000 and 64,000 normal training blocks we drew five samples using seeds 30,000,000--30,000,004. We froze training outputs before the single holdout evaluation of 111,645 normal and 1,597 anomalous blocks. No holdout data entered fitting.
+
+For each accepted rule and training seed, we measured the observed violation fraction on informative normal holdout blocks. At most 0.1\% counted as valid. Zero informative blocks made the outcome undefined, reported separately and excluded from precision. We pooled valid outcomes over defined outcomes. The primary 95\% interval resamples whole training replicates, keeping the holdout fixed. At 64,000 blocks, passing required precision of at least 0.95 and a lower confidence limit of at least 0.90.
+
 
 \section{Results}
-\subsection{Registered criteria}
-Table~\ref{tab:criteria} reports every registered M7 criterion. The C1 pooled count is over candidate--replicate outcomes, while the distinct-rule view deduplicates by rule ID. Table~\ref{tab:anomaly} reports secondary anomaly detection; its confusion counts pool five replicate evaluations of the same holdout blocks.
+\subsection{Which rules held up, and what did the cells add?}
+Table~\ref{tab:criteria} separates the quality of the rules from the performance of the architecture. Calibration asked whether any false rule was accepted in a run. We shuffled event order or counts, or deliberately introduced violations of a target rule. Each condition had 2,000 runs. The one-sided 95\% upper confidence bound on the false-acceptance rate had to be at most 1\% in every condition (Clopper and Pearson).
 
-\begin{table}[ht]
-\centering\scriptsize
-\caption{Registered M7 criteria and outcomes. C1's exact binomial interval is descriptive; the cluster interval is primary.}
+\begin{table}[!ht]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Registered checks for the Hadoop study (M7). The final column gives 95\% intervals or the basis for comparison. An unmeasured comparison cannot establish an advantage.}
 \label{tab:criteria}
-\begin{tabularx}{\linewidth}{@{}P{1.1cm}P{1.3cm}YP{3.0cm}@{}}
+\begin{tabularx}{\linewidth}{@{}P{3.15cm}P{2.05cm}YP{3.45cm}@{}}
 \toprule
-Criterion & Verdict & Result & 95\% uncertainty \\
+Question & Verdict & Observed result & Uncertainty or scope \\
 \midrule
-G1 & Pass & 1,267,200 queries; 555 budget exhaustions, zero wrong; same-seed hash matched. & -- \\
-S0 & Fail & At 4,000 blocks, Invariant Miner emitted rules in all five samples; EGCRN, both Flat-N systems, and Z3-synth emitted none. & 0/5: 0--52.18\%; 5/5: 47.82--100\% (exact) \\
-C2 & Pass & 34/34 gated conditions had zero false-accept runs; maximum one-sided bound 0.149675\%, below 1\%. & CP upper 0.149675\% \\
-ID & Pass & 37,845 candidate records per system matched; Step 4 subset 1,800/1,800; Z3-check 35,322/35,322. & Zero mismatches \\
-C1 & Pass & 998/1,008 pooled defined outcomes (99.0079\%); 203 distinct defined rules (201 true, 2 false). The same two rules account for every invalid in calibration and holdout; each has 8 informative blocks. & Cluster: [0.990040, 0.990099]; exact binomial: [0.981831, 0.995233] \\
-C3 & Not demonstrated & No registered matched-flat retraction, dropout, or parallel-depth advantage reached the 2$\times$ criterion. The separate post-M6 cell-splitting comparison tied at 1.00$\times$. & Matched M7 ratio unavailable \\
-F & Not demonstrated & EGCRN-only dropout test: at 10\% dropout, all 229 acceptances were lost in 10/10 draws, with zero new acceptances. & Any-loss Wilson: [72.2\%,100\%]; new-accept Wilson: [0\%,27.8\%] \\
+Holdout rule validity (C1) & Pass & 998/1,008 defined outcomes (99.0079\%). Of 203 distinct defined rules, 201 were valid and 2 failed. & Replicate clusters \newline [0.990040, 0.990099] \newline Exact binomial \newline [0.981831, 0.995233] \\
+\addlinespace
+Cellular advantage (C3) & Not demonstrated & None of the three required comparisons established a \(2\times\) gain. & Matched HDFS ratios unavailable. \\
+\addlinespace
+Fault robustness (F) & Not demonstrated & EGCRN lost all 229 acceptances in 10/10 draws with 3 of 28 checking cells disabled. Zero new acceptances. & Wilson, any loss \newline [72.2\%, 100\%] \newline New acceptance \newline [0\%, 27.8\%] \\
+\addlinespace
+Small-sample abstention (S0) & Fail & At 4,000 blocks, Invariant Miner emitted 21--22 rules in each sample. EGCRN, both flat programs and Z3-synth emitted none. & Exact, samples with rules \newline 0/5, 0--52.18\% \newline 5/5, 47.82--100\% \\
+\addlinespace
+False-acceptance calibration (C2) & Pass & Zero runs accepted a false rule in each of 34/34 tested conditions. & Maximum one-sided upper bound 0.149675\%. \\
+\addlinespace
+Implementation agreement (ID) & Pass & 37,845 candidate records per system agreed. The earlier subset matched in 1,800/1,800 runs. & Z3-check agreed on 35,322/35,322 decisions. Zero mismatches. \\
+\addlinespace
+Synthetic non-regression (G1) & Pass & Of 1,267,200 queries, 555 exhausted the budget and zero answers were wrong. & Output hash matched on the same seeds. \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The C1 result has two views. Across seeds, 998 of 1,008 defined candidate--replicate outcomes were valid; deduplication yields 203 distinct defined rules, of which 201 were true and two false. The false rules were \texttt{PRE:E3->E22} and \texttt{PRE:E3->E26}; each had eight informative blocks. These same two rules account for every invalid in the post-hoc calibration exact-gate diagnostic and the holdout C1 outcomes. Rule precision counts accepted rules that satisfy the normal-trace criterion. Anomaly precision instead counts correctly flagged anomalous blocks among all flagged blocks; the two metrics have different units and denominators.
+The 998/1,008 figure counts a rule again each time a training sample selects it. Among 230 distinct accepted IDs, 27 were undefined. Of the remaining 203, 201 passed. Just two precedence rules, \texttt{PRE:E3->E22} and \texttt{PRE:E3->E26}, account for every failure across the five seeds. Both require another event before E3. Each had only eight informative normal blocks. The same two IDs accounted for every invalid outcome in the post-hoc calibration analysis.
 
-\subsection{Secondary anomaly detection}
-\begin{table}[ht]
-\centering\scriptsize
+\subsection{Could these rules detect anomalous blocks?}
+Rule precision asks what fraction of evaluable rules held. Anomaly precision asks what fraction of flagged blocks were anomalous. We flagged a block if it violated any accepted rule. After verifying that all three programs accepted identical rule sets during training, we scored the shared set once per sample and copied EGCRN's predictions to both flat systems. Their equal counts follow by construction. There was no separate flat holdout inference pass.
+
+\begin{table}[!ht]
+\centering\footnotesize
 \setlength{\tabcolsep}{3pt}
-\caption{Secondary block-level anomaly results, chronological holdout view; counts pool five replicate evaluations.}
+\caption{Secondary anomaly results at 64,000 training blocks. Counts pool five evaluations of the same holdout. Columns list true positives, false positives, false negatives and true negatives, followed by metrics with 95\% intervals.}
 \label{tab:anomaly}
-\begin{tabularx}{\linewidth}{@{}P{1.9cm}P{3.3cm}YYY@{}}
+\begin{tabularx}{\linewidth}{@{}P{2.25cm}P{3.65cm}YYY@{}}
 \toprule
 System & TP/FP/FN/TN & Precision & Recall & F1 \\
 \midrule
@@ -92,22 +117,31 @@ LogPAI Invariant Miner & 6,809/2,440/1,176/555,785 & 0.7362\newline [0.7275,0.74
 \end{tabularx}
 \end{table}
 
-EGCRN and Flat-N-par had identical decisions and counts. The trivial unseen-vector baseline reached F1 0.9759 on the same report view, higher than either; anomaly detection is secondary and does not establish invariant soundness. The LogPAI row is a vendored reimplementation under the local feature and default-threshold setup above, not a reproduction of the original paper's full experiment.
+A simpler method stored the count vectors seen in normal training and flagged any unfamiliar vector. Its F1 of 0.9759 exceeded the shared rules' 0.9467 on the same holdout.
 
-\subsection{Earlier milestones and post-hoc ablation}
-M0--M1 established the finite algebra task and conventional baselines. M4's CCN-$\mu$ matched Frequency on all 660 seen-pair settings and abstained on all 540 unseen-pair settings; the saturated chain and distractor suites did not test discovery. M5 verified a supplied associativity law with zero wrong law-backed answers in the registered six-world matrix and a random-table false-accept upper bound of 0.025\%, but one partly detectable noisy mutation stratum produced two wrong answers versus zero for Constraint-majority. M6's first structured family-wise calibration failed in 19/704 conditions. Its disclosed post-hoc v2 calibration passed 704/704 held-out conditions. At 56 pairs, associativity acceptance was 0--1.6\% in group worlds and 0.5\% in S; at 64 pairs it was 69.1--82.5\% in groups and 12.0\% in S. Commutativity acceptance was 2.4\% at 56 pairs and 100\% at 64 pairs. The M6 cellular benchmark was not built.
 
-The only direct cellular-versus-flat cell-splitting comparison in the post-M6 cost sprint was a 1.00$\times$ tie on resolved queries, total operations, and critical-path operations. In M7, the post-hoc gate ablation on the calibration window was preregistered separately from Step 7 and was inconclusive. Table~\ref{tab:ablation} preserves its four registered arms and adds a separately labeled post-hoc diagnostic. The original 98\%-support-plus-minimum-count arm used the condition \texttt{n\_L >= minimum\_n\_for\_violations(v\_L)}, where that function searches the same binomial test as the exact gate. It was therefore a gate-derived lookup, mathematically equivalent to the exact-gate decision, and supplied no independent evidence about a fixed floor. Ungated exact rules had similar mean rule precision but much wider seed variation and higher F1 than the gate; the exact gate had lower recall. Against the best registered non-gate arm, the exact gate's rule-precision difference was +0.136687 [0.130686,0.142334], while its F1 difference was -0.093563 [-0.157943,-0.029183], so the original preregistered result remains INCONCLUSIVE. In the separate post-hoc calibration-only diagnostic, the gate-informed fixed threshold $n_L \geq 12{,}433$ plus 98\% support accepted 291.4 rules on average, with rule precision 0.823845 [0.822595,0.825095] and F1 0.873078 [0.808808,0.937349]. Compared with the exact gate, the fixed-floor arm had lower rule precision and anomaly precision but higher recall and F1. This comparison changes both the allowed violation rate (2% under the support threshold versus the gate's 0.1% ε) and whether the binomial test is applied, so it does not isolate the binomial test's contribution. Because its threshold was chosen from the gate and the comparison was post-hoc, it does not establish an independent gate advantage. No holdout blocks were selected, scored, or used for decisions. The loader did verify hashes of the full input CSVs and stream their rows while selecting calibration records; this diagnostic does not claim that the underlying source files were never opened. The rule-attribution analysis is post-hoc as well.
+\subsection{What we learned from the algebra tests}
+In the initial experiments we could hide entries of a small operation table and check every prediction against the known answer. The first network matched a frequency lookup on all 660 settings involving observed pairs. It abstained on all 540 settings involving unseen pairs. The chain and distractor tests supplied every pair in training, so repeated lookup was sufficient.
 
-\begin{table}[ht]
-\centering
-\scriptsize
+We next supplied a possible law, associativity, which says that grouping three operands differently leaves the answer unchanged. The system could use it to fill missing entries only after checking the observed evidence. Across the six registered worlds it gave zero wrong answers based on the law. The false-acceptance upper bound on random tables was 0.025\%. But in one noisy group of partly detectable mutations, it gave two wrong answers while the solver given the law (Constraint-majority) gave zero.
+
+Tables that almost obey a law proved more revealing than random ones. The first calibration across a family of laws failed in 19/704 conditions. A disclosed post-hoc revision tested each law across sources and passed 704/704 conditions on fresh seeds, counting detectable false acceptances. The price was low acceptance even when a law was true.
+
+With 56 of 64 pairs observed, the system accepted associativity in 0--1.6\% of group cases and 0.5\% of cases in the minimum-operation world (S). Even at 64 pairs the rates were only 69.1--82.5\% and 12.0\%, respectively. Commutativity reached 2.4\% at 56 pairs and 100\% at 64. We stopped at calibration and did not build the planned cellular benchmark for this stage (M6).
+
+In a separate comparison after M6, cells and a flat thread pool split the same search into equal pieces. They resolved equal numbers of queries. Total work differed by at most 9 operations and critical-path work by at most 2. All three ratios rounded to \(1.00\times\).
+
+\subsection{Did the statistical gate help?}
+After the main study we separately preregistered a four-way comparison on calibration data. We compared the gate with the alternative having the highest mean F1, which was 98\% empirical support. To count as helpful, the gate had to gain at least 0.05 in rule precision while losing at most 0.01 in F1. The paired differences were \(+0.136687\) [0.130686, 0.142334] for rule precision and \(-0.093563\) [\(-0.157943\), \(-0.029183\)] for F1. The registered verdict was \textbf{inconclusive}. Requiring zero observed violations without a minimum count gave similar mean rule precision, wider variation across seeds, and higher recall and F1 than the gate.
+
+\begin{table}[!ht]
+\centering\scriptsize
 \setlength{\tabcolsep}{3pt}
-\caption{Post-hoc calibration-window gate ablation; means and replicate-cluster 95\% intervals over five seeds. The fifth arm is a separate post-hoc fixed-floor diagnostic.}
+\caption{Post-hoc gate comparison on calibration data. Means and paired 95\% bootstrap intervals use five training seeds. The first four arms were registered together. The last is a separate post-hoc diagnostic.}
 \label{tab:ablation}
-\begin{tabularx}{\linewidth}{@{}P{1.8cm}P{1.6cm}YYY@{}}
+\begin{tabularx}{\linewidth}{@{}P{2.25cm}P{2.05cm}YYY@{}}
 \toprule
-Arm & Rules accepted & Rule precision & Anomaly precision & Recall / F1 \\
+Selection rule & Rules accepted & Rule precision & Anomaly precision & Recall / F1 \\
 \midrule
 Exact gate & 228.6\newline [227.8,229.0] & 0.990079\newline [0.990040,0.990099] & 0.995789\newline [0.995787,0.995790] & 0.640423\newline [0.640128,0.640571] / \newline 0.779516\newline [0.779296,0.779625] \\
 Ungated exact & 408.2\newline [400.8,414.2] & 0.989684\newline [0.987607,0.991806] & 0.998339\newline [0.998002,0.998602] & 0.683949\newline [0.504185,0.774101] / \newline 0.795469\newline [0.642552,0.872088] \\
@@ -118,20 +152,41 @@ Ungated exact & 408.2\newline [400.8,414.2] & 0.989684\newline [0.987607,0.99180
 \end{tabularx}
 \end{table}
 
+The fourth arm contained a circular comparison. For each violation count \(v_L\), the function \path{minimum_n_for_violations} searched the gate itself for the smallest passing count. Testing \(n_L\) against that lookup with 98\% support reproduced the gate mathematically. Agreement supplied no independent evidence for a simple count threshold.
+
+The fifth arm fixed \(n_L\geq12{,}433\) for every violation count. It accepted 291.4 rules on average. Rule precision fell to 0.8238 and anomaly precision to 0.7832, while recall rose to 1.0000 and F1 to 0.8731. The comparison changes both the violation tolerance (2\% versus \(\epsilon=0.1\%\)) and the use of the binomial test. It cannot isolate the test's contribution. The threshold came from the gate, and this diagnostic leaves the original verdict unchanged.
+
+
 \section{Limitations and negative findings}
-The cellular claim is not supported by a demonstrated M7 advantage: matched-flat retraction cost and matched-flat dropout/depth comparisons were not measured. Retraction is unavailable because the fixed-$n$ tissue has no streaming invalidation path. Dropout was fail-closed but not graceful: all 229 acceptances vanished in each of ten 10\%-dropout draws. The wide interval and one fixed sample limit generalization. No fault-induced acceptance was observed, but the flat system was not tested, so criterion F is not passed.
+\paragraph{A local failure stopped every decision.}
+The nominal 10\% dropout test disabled 3 of 28 checking cells (10.7\%) after warm-up on one fixed sample. The pool contained 16 Match (Mx), 8 Integrate (In) and 4 Evaluate (Ev) cells. Encode (En), Store (St), Gate (Gt) and Regulate (Rg) were never disabled. The pipeline waits for every upstream partition and all downstream records before committing any decision. A missing partition therefore withheld even unaffected rules. All 229 acceptances vanished in each of ten draws. No new rule was accepted, but the system lost all useful output.
 
-S0 failed for the Invariant Miner, which emitted 21--22 rules in each of five 4,000-block samples. C1's pooled denominator of 1,008 should not be mistaken for 1,008 independent rules: there were 203 distinct defined IDs across seeds. The exact gate's no-violation minimum of 12,433 informative blocks is a substantial sample-efficiency cost. The original ablation's Arm 4 cannot attribute decisions to a separate evidence floor: its per-violation-count minimum is computed from the exact gate itself. A separate post-hoc fixed-floor comparison differed from the gate, but its 12,433 threshold was still selected from the gate and it used the calibration window. The results therefore do not establish whether a gate independently selected against a fixed count floor adds value. EGCRN and Flat-N-par share decisions; nothing here demonstrates a cellular advantage.
+The registered fault test required both systems at all fault fractions. We tested only EGCRN, and the intervals in Table~\ref{tab:criteria} are wide. The fixed-sample implementation also lacks a way to withdraw a rule as new evidence arrives. We could not measure the cost of retraction. We made no matched flat comparison of lost decisions or parallel depth, the work along the longest dependent path. The required \(2\times\) advantage remains unestablished on all three measures.
 
-The block-start split is label-informed and allows blocks to cross boundaries. The holdout is later by block start, not strict by event time. Z3-check resolved all 14 sampled instances with zero timeouts, but the one-sided exact 95\% upper bound on the timeout rate is 19.3\% (about 20\%). It is not a full-matrix cost or reliability result. M6's family-wise calibration amendment and M7's Z3 cost amendment were disclosed post-hoc relative to earlier plan versions. The gate ablation and its attribution diagnostic are also post-hoc relative to the main Step 7 evaluation. C1's simple binomial interval is optimistic if read as independent evidence; the replicate-cluster interval is primary, though it has only five clusters.
+\paragraph{A valid rule can have little support.}
+Roughly 85\% of accepted decisions across calibration conditions were \emph{marginal-implied}. Single-event frequencies alone explained them. For example, two events never occurred together because one never appeared, or an implication held because its required event appeared in every block. This percentage describes calibration decisions, not distinct holdout rules.
 
-\section{Conclusion, reproducibility, and AI-use disclosure}
-The experiments establish an exact, auditable verifier for a fixed set of event-count rules, with a preregistered HDFS rule-precision result and exact decision identity against a flat implementation. They do not establish that cells improve accuracy, cost, or fault robustness; the direct matched-flat cost sprint tied at 1.00$\times$, and M7's registered C3 comparisons were unavailable. Nor do the results show open-ended rule discovery. The most defensible claim is narrower: under this candidate grammar and acceptance gate, a shared pipeline can abstain conservatively and transfer many accepted rules to a block-start holdout, while paying in sample size and offering no demonstrated cellular advantage.
+Training requires at least 12,433 informative blocks, yet the registered holdout definition counts even one informative block with zero violations as valid. We do not report the distribution of informative counts across the 201 valid rules. The exact binomial interval in Table~\ref{tab:criteria} treats repeated outcomes as independent and is descriptive only. The primary interval reflects variation across just five training samples evaluated on one fixed holdout. It cannot measure sensitivity to a different future workload.
 
-The repository is available at \url{https://github.com/munidandu-alt/ccn-research}; reproduction anchors are the M7 plan (\texttt{f4bd3c5}), dataset lock (\texttt{281ddcb}), Step 7 preregistration (\texttt{0667beb}), frozen train artifacts (\texttt{570a211}), holdout report/source (\texttt{e4a509c} / \texttt{0597f28}), Z3 sample (\texttt{5b10863}), Step 6b report (\texttt{f238af2}), and post-hoc gate-ablation preregistration/run/diagnostic/correction (\texttt{1afe966}, \texttt{87d9963}, \texttt{6a6fd9f}, \texttt{36b94b8}). The fixed-floor diagnostic source is \texttt{experiments/diagnose\_m7\_fixed\_floor.py}; its outputs and metadata are under \texttt{results/m7/gate\_ablation/posthoc\_fixed\_floor/}. The final recorded suite passed 1,484 tests in 31.53 seconds. Training used 3,609.477 seconds wall and 3,593.109 seconds process CPU; the one-shot holdout evaluation used 66.749 seconds wall and 65.969 seconds process CPU. Z3's sampled run used 16.426 hours wall and 16.314 hours process CPU. Flat-N-par used 16 workers; Z3 used one Python worker. The repository does not consistently record CPU model, RAM, OS build, or native thread counts. The environment freeze is \texttt{results/m7/environment.txt}.
+The post-hoc fixed-floor loader verified whole-file hashes and streamed the source CSVs to select calibration records. It did not select, score or use holdout blocks for this diagnostic. The separate attribution of alarms to individual rules was also post-hoc.
+
+\section{Conclusion and reproduction}
+Under this candidate grammar and acceptance gate, the programs withheld rules with little training evidence and most evaluable rules held on later blocks. The flat programs reached the same decisions. We found no demonstrated gain from the cells in accuracy, cost or fault tolerance, and we did not test open-ended rule discovery.
+
+\small
+\noindent The repository is available at \url{https://github.com/munidandu-alt/ccn-research}.
+For the Hadoop protocol, see the plan (\texttt{f4bd3c5}), dataset lock (\texttt{281ddcb}), final preregistration (\texttt{0667beb}), frozen training artifacts (\texttt{570a211}), holdout report (\texttt{e4a509c}) and source (\texttt{0597f28}). The Z3 sample is at \texttt{5b10863} and the dropout report at \texttt{f238af2}.
+
+The later gate comparison has its own registration (\texttt{1afe966}), run (\texttt{87d9963}) and attribution analysis (\texttt{6a6fd9f}). The correction note (\texttt{36b94b8}) preceded the fixed-floor runner and outputs (\texttt{c916a52}). See \path{experiments/diagnose_m7_fixed_floor.py} and \path{results/m7/gate_ablation/posthoc_fixed_floor/}.
+
+The recorded suite passed 1,484 tests in 31.53 seconds. Training took 3,609.477 seconds wall time and 3,593.109 seconds of process CPU time. Holdout evaluation took 66.749 and 65.969 seconds, respectively. The Z3 sample used one Python worker for 16.426 hours wall time and 16.314 hours of process CPU time. The environment is in \path{results/m7/environment.txt}. CPU model, RAM, OS build and native thread counts were not consistently recorded.
 
 \paragraph{AI-use disclosure.} AI assistants were used under the author's direction. OpenAI Codex assisted with code implementation, experiment execution, artifact auditing, and drafting of this manuscript from the committed reports. Claude, Gemini, and Antigravity assisted with protocol critique, manuscript review, and bibliographic checks. The author designed the research and its preregistered criteria, verified cited references and reported numbers against the committed repository artifacts, and takes full responsibility for all claims in this paper.
 
+\begingroup
+\footnotesize
+\setlength{\parskip}{0pt}
 \bibliographystyle{plain}
 \bibliography{references}
+\endgroup
 \end{document}
