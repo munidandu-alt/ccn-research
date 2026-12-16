@@ -151,6 +151,14 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.netrc
 .envrc
 .venv
 env/
